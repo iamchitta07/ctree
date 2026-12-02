@@ -1,0 +1,43 @@
+# Instruction file
+Instructions.md
+
+# Compiled binaries and build directories
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+/bin/
+/build/
+/dist/
+/tmp/
+
+# Test binaries and coverage reports
+*.test
+*.out
+coverage.html
+coverage.txt
+coverage.xml
+*.coverprofile
+profile.cov
+
+# Go workspace files (local multi-module setups)
+go.work
+go.work.sum
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Profiling and debug dumps
+*.prof
+*.pprof
+*.heap
+
+# IDEs, editors, and OS files
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
