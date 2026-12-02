@@ -1,6 +1,12 @@
 package cmd
 
-import "github.com/spf13/cobra"
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/spf13/cobra"
+)
 
 type rootConfig struct {
 	path    string
@@ -18,6 +24,24 @@ func newRootCmd() *cobra.Command {
 		Short:   "A cross-platform filesystem explorer and manager",
 		Long:    `ctree is a cross-platform CLI tool for exploring, searching, creating, deleting, viewing, and editing files and directories.`,
 		Version: version,
+		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+			absPath, err := filepath.Abs(config.path)
+			if err != nil {
+				return fmt.Errorf("resolve target path: %w", err)
+			}
+
+			info, err := os.Stat(absPath)
+			if err != nil {
+				return fmt.Errorf("access target directory: %w", err)
+			}
+
+			if !info.IsDir() {
+				return fmt.Errorf("target path %q is not a directory", absPath)
+			}
+
+			config.path = absPath
+			return nil
+		},
 	}
 
 	rootCmd.PersistentFlags().StringVarP(
@@ -42,6 +66,8 @@ func newRootCmd() *cobra.Command {
 		false,
 		"Disable ANSI color output",
 	)
+
+	rootCmd.AddCommand(newTreeCmd(config))
 
 	return rootCmd
 }
