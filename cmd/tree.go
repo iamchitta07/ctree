@@ -2,25 +2,86 @@ package cmd
 
 import (
 	"fmt"
+	"path/filepath"
 
+	"github.com/iamchitta07/ctree/internal/fs"
+	"github.com/iamchitta07/ctree/internal/render"
 	"github.com/spf13/cobra"
 )
 
 func newTreeCmd(cfg *rootConfig) *cobra.Command {
-	return &cobra.Command{
-		Use:   "tree",
+	var (
+		depth          int
+		excludes       []string
+		includesHidden bool
+		dirsOnly       bool
+		showSize       bool
+		export         bool
+		output         string
+	)
+
+	treeCmd := &cobra.Command{
+		Use:   "tree [path]",
 		Short: "Display the directory tree",
 		Long:  "Display a structured tree representation of a directory.",
 
-		Args: cobra.NoArgs,
+		Args: cobra.MaximumNArgs(1),
 
 		RunE: func(cmd *cobra.Command, args []string) error {
-			fmt.Fprintf(
-				cmd.OutOrStdout(),
-				"Tree command selected.\nTarget directory: %s\n",
-				cfg.path,
-			)
+			rootPath := cfg.path
+
+			if len(args) == 1 {
+				rootPath = args[0]
+			}
+
+			options := fs.TreeOptions{
+				Root:          rootPath,
+				Depth:         depth,
+				Excludes:      excludes,
+				IncludeHidden: includesHidden,
+				DirsOnly:      dirsOnly,
+				ShowSize:      showSize,
+			}
+
+			tree, err := fs.BuildTree(options)
+
+			if err != nil {
+				return fmt.Errorf("tree command: %w", err)
+			}
+
+			content := render.Render(tree)
+
+			if _, err = fmt.Fprint(cmd.OutOrStdout(), content); err != nil {
+				return fmt.Errorf("display tree: %w", err)
+			}
+
+			if export {
+				outputPath := output
+
+				if !filepath.IsAbs(outputPath) {
+					outputPath = filepath.Join(tree.Root.Path, outputPath)
+				}
+
+				if err := fs.ExportTree(outputPath, content); err != nil {
+					return fmt.Errorf("export tree: %w", err)
+				}
+
+				if _, err = fmt.Fprintf(cmd.ErrOrStderr(), "Tree exported to: %s\n", outputPath); err != nil {
+					return fmt.Errorf("report export status: %w", err)
+				}
+			}
+
 			return nil
 		},
 	}
+
+	treeCmd.Flags().IntVarP(&depth, "depth", "d", -1, "Maximum directory depth (-1 for unlimited)")
+	treeCmd.Flags().StringSliceVarP(&excludes, "exclude", "e", nil, "Exclude matching names (can be repeated)")
+	treeCmd.Flags().BoolVarP(&includesHidden, "all", "a", false, "Include hidden files and directories")
+	treeCmd.Flags().BoolVarP(&dirsOnly, "dirs-only", "D", false, "Show only directories")
+	treeCmd.Flags().BoolVarP(&showSize, "size", "s", false, "Show file sizes")
+	treeCmd.Flags().BoolVarP(&export, "export", "x", false, "Export the tree to a file")
+	treeCmd.Flags().StringVarP(&output, "output", "o", "ctree.txt", "Output filename when exporting")
+
+	return treeCmd
 }

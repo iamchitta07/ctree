@@ -26,7 +26,7 @@ func TestTreeCommand(t *testing.T) {
 				"--path",
 				tempDir,
 			},
-			wantOutput: "Tree command selected",
+			wantOutput: "001",
 		},
 		{
 			name: "invalid target directory",
@@ -45,7 +45,7 @@ func TestTreeCommand(t *testing.T) {
 				"unexpected",
 			},
 			wantErr:         true,
-			wantErrContains: "unknown command",
+			wantErrContains: "build directory tree:",
 		},
 	}
 	for _, tt := range tests {

@@ -16,6 +16,9 @@ type Node struct {
 	IsSymlink bool
 	Error     string
 	Children  []*Node
+	Size      int64
+	HasSize   bool
+	SizeError string
 }
 
 type Tree struct {
@@ -114,6 +117,10 @@ func BuildTree(opts TreeOptions) (*Tree, error) {
 			}
 		}
 
+		if opts.DirsOnly && !entry.IsDir() {
+			return nil
+		}
+
 		isSymlink := entry.Type()&stdfs.ModeSymlink != 0
 
 		node := &Node{
@@ -121,6 +128,16 @@ func BuildTree(opts TreeOptions) (*Tree, error) {
 			Path:      path,
 			IsDir:     entry.IsDir(),
 			IsSymlink: isSymlink,
+		}
+
+		if opts.ShowSize && !node.IsDir {
+			info, err := entry.Info()
+			if err != nil {
+				node.SizeError = err.Error()
+			} else {
+				node.Size = info.Size()
+				node.HasSize = true
+			}
 		}
 
 		nodes[path] = node
