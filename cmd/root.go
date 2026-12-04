@@ -68,6 +68,7 @@ func newRootCmd() *cobra.Command {
 	)
 
 	rootCmd.AddCommand(newTreeCmd(config))
+	rootCmd.AddCommand(newFindCmd(config))
 
 	return rootCmd
 }
