@@ -1,0 +1,523 @@
+package fs
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestResolveOperationPath(t *testing.T) {
+	root := t.TempDir()
+
+	tests := []struct {
+		name      string
+		target    string
+		wantError bool
+	}{
+		{
+			name:   "relative file path",
+			target: filepath.Join("src", "main.go"),
+		},
+		{
+			name:   "relative directory path",
+			target: "src",
+		},
+		{
+			name:   "absolute path inside root",
+			target: filepath.Join(root, "main.go"),
+		},
+		{
+			name:      "empty target",
+			target:    "",
+			wantError: true,
+		},
+		{
+			name:      "parent directory traversal",
+			target:    filepath.Join("..", "outside.txt"),
+			wantError: true,
+		},
+		{
+			name:      "project root itself",
+			target:    ".",
+			wantError: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := resolveOperationPath(root, tt.target)
+
+			if tt.wantError {
+				if err == nil {
+					t.Fatal("expected an error, got nil")
+				}
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			expected := tt.target
+
+			if !filepath.IsAbs(expected) {
+				expected = filepath.Join(root, expected)
+			}
+
+			expected = filepath.Clean(expected)
+
+			if got != expected {
+				t.Errorf("expected %q, got %q", expected, got)
+			}
+		})
+	}
+}
+
+func TestResolveOperationPathInvalidRoot(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "not-a-directory")
+
+	if err := os.WriteFile(file, []byte("test"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := resolveOperationPath(file, "target.txt")
+
+	if err == nil {
+		t.Fatal("expected an error for a root that is not a directory")
+	}
+}
+
+func TestResolveOperationPathRejectsSymlinkEscape(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+
+	link := filepath.Join(root, "external")
+
+	err := os.Symlink(outside, link)
+	if err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+
+	tests := []struct {
+		name   string
+		target string
+	}{
+		{
+			name:   "existing symlink",
+			target: link,
+		},
+		{
+			name:   "new file through symlink",
+			target: filepath.Join("external", "secret.txt"),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := resolveOperationPath(root, tt.target)
+
+			if err == nil {
+				t.Fatal("expected symlink escape to be rejected")
+			}
+		})
+	}
+}
+
+func TestResolveOperationPathAllowsInternalSymlink(t *testing.T) {
+	root := t.TempDir()
+
+	internal := filepath.Join(root, "internal")
+	if err := os.Mkdir(internal, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	link := filepath.Join(root, "shortcut")
+
+	if err := os.Symlink(internal, link); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+
+	target := filepath.Join("shortcut", "main.go")
+
+	got, err := resolveOperationPath(root, target)
+	if err != nil {
+		t.Fatalf("expected internal symlink to be allowed: %v", err)
+	}
+
+	expected := filepath.Join(internal, "main.go")
+
+	if got != expected {
+		t.Errorf("expected %q, got %q", expected, got)
+	}
+}
+
+func TestCreateFile(t *testing.T) {
+	root := t.TempDir()
+
+	t.Run("creates file", func(t *testing.T) {
+		target := filepath.Join("src", "main.go")
+
+		// Parent directory must already exist.
+		if err := os.Mkdir(filepath.Join(root, "src"), 0755); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := CreateFile(root, target); err != nil {
+			t.Fatalf("CreateFile() error = %v", err)
+		}
+
+		info, err := os.Stat(filepath.Join(root, target))
+		if err != nil {
+			t.Fatalf("created file not found: %v", err)
+		}
+
+		if info.IsDir() {
+			t.Fatal("expected a file, got a directory")
+		}
+	})
+
+	t.Run("rejects existing file", func(t *testing.T) {
+		target := filepath.Join(root, "existing.txt")
+
+		if err := os.WriteFile(target, []byte("preserve me"), 0644); err != nil {
+			t.Fatal(err)
+		}
+
+		err := CreateFile(root, target)
+		if err == nil {
+			t.Fatal("expected error when file already exists")
+		}
+
+		content, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if string(content) != "preserve me" {
+			t.Fatal("existing file contents were modified")
+		}
+	})
+
+	t.Run("rejects missing parent", func(t *testing.T) {
+		err := CreateFile(root, filepath.Join("missing", "file.txt"))
+
+		if err == nil {
+			t.Fatal("expected error when parent directory is missing")
+		}
+	})
+}
+
+func TestCreateDir(t *testing.T) {
+	root := t.TempDir()
+
+	t.Run("creates directory", func(t *testing.T) {
+		target := filepath.Join("src", "components")
+
+		if err := os.Mkdir(filepath.Join(root, "src"), 0755); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := CreateDir(root, target); err != nil {
+			t.Fatalf("CreateDir() error = %v", err)
+		}
+
+		info, err := os.Stat(filepath.Join(root, target))
+		if err != nil {
+			t.Fatalf("created directory not found: %v", err)
+		}
+
+		if !info.IsDir() {
+			t.Fatal("expected a directory")
+		}
+	})
+
+	t.Run("rejects existing directory", func(t *testing.T) {
+		target := filepath.Join(root, "existing")
+
+		if err := os.Mkdir(target, 0755); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := CreateDir(root, target); err == nil {
+			t.Fatal("expected error when directory already exists")
+		}
+	})
+
+	t.Run("rejects missing parent", func(t *testing.T) {
+		err := CreateDir(root, filepath.Join("missing", "nested"))
+
+		if err == nil {
+			t.Fatal("expected error when parent directory is missing")
+		}
+	})
+}
+
+func TestDeleteFile(t *testing.T) {
+	root := t.TempDir()
+
+	target := filepath.Join(root, "test.txt")
+	if err := os.WriteFile(target, []byte("hello"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := DeleteFile(root, "test.txt"); err != nil {
+		t.Fatalf("DeleteFile() error = %v", err)
+	}
+
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Fatal("expected file to be deleted")
+	}
+}
+
+func TestDeleteFileRejectsDirectory(t *testing.T) {
+	root := t.TempDir()
+
+	if err := os.Mkdir(filepath.Join(root, "folder"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := DeleteFile(root, "folder"); err == nil {
+		t.Fatal("expected error when deleting a directory as a file")
+	}
+}
+
+func TestDeleteDir(t *testing.T) {
+	root := t.TempDir()
+
+	dir := filepath.Join(root, "folder")
+	if err := os.Mkdir(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := DeleteDir(root, "folder", false); err != nil {
+		t.Fatalf("DeleteDir() error = %v", err)
+	}
+
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatal("expected directory to be deleted")
+	}
+}
+
+func TestDeleteDirNonEmptyWithoutRecursive(t *testing.T) {
+	root := t.TempDir()
+
+	dir := filepath.Join(root, "folder")
+	if err := os.Mkdir(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	file := filepath.Join(dir, "test.txt")
+	if err := os.WriteFile(file, []byte("hello"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := DeleteDir(root, "folder", false); err == nil {
+		t.Fatal("expected error for non-empty directory")
+	}
+}
+
+func TestDeleteDirRecursive(t *testing.T) {
+	root := t.TempDir()
+
+	dir := filepath.Join(root, "folder")
+	if err := os.MkdirAll(filepath.Join(dir, "nested"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(
+		filepath.Join(dir, "nested", "test.txt"),
+		[]byte("hello"),
+		0644,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := DeleteDir(root, "folder", true); err != nil {
+		t.Fatalf("DeleteDir() error = %v", err)
+	}
+
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatal("expected directory tree to be deleted")
+	}
+}
+
+func TestDeleteRejectsProjectRoot(t *testing.T) {
+	root := t.TempDir()
+
+	if err := DeleteDir(root, ".", true); err == nil {
+		t.Fatal("expected project root deletion to be rejected")
+	}
+}
+
+func TestDeleteRejectsSymlink(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+
+	externalFile := filepath.Join(outside, "important.txt")
+	if err := os.WriteFile(externalFile, []byte("preserve"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	link := filepath.Join(root, "external-link")
+	if err := os.Symlink(externalFile, link); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+
+	if err := DeleteFile(root, "external-link"); err == nil {
+		t.Fatal("expected symlink deletion to be rejected")
+	}
+
+	if _, err := os.Stat(externalFile); err != nil {
+		t.Fatal("external target should remain untouched")
+	}
+}
+
+func TestEditFile(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "notes.txt")
+
+	if err := os.WriteFile(target, []byte("old content"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	err := EditFile(root, "notes.txt", "new content")
+	if err != nil {
+		t.Fatalf("EditFile() error = %v", err)
+	}
+
+	got, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if string(got) != "new content" {
+		t.Fatalf("content = %q, want %q", got, "new content")
+	}
+}
+
+func TestEditFileRejectsMissingFile(t *testing.T) {
+	root := t.TempDir()
+
+	err := EditFile(root, "missing.txt", "content")
+	if err == nil {
+		t.Fatal("expected an error for a missing file")
+	}
+}
+
+func TestEditFileRejectsDirectory(t *testing.T) {
+	root := t.TempDir()
+
+	if err := os.Mkdir(filepath.Join(root, "folder"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	err := EditFile(root, "folder", "content")
+	if err == nil {
+		t.Fatal("expected an error when editing a directory")
+	}
+}
+
+func TestEditFileRejectsProjectRoot(t *testing.T) {
+	root := t.TempDir()
+
+	err := EditFile(root, ".", "content")
+	if err == nil {
+		t.Fatal("expected an error when editing the project root")
+	}
+}
+
+func TestRenameFile(t *testing.T) {
+	root := t.TempDir()
+
+	oldPath := filepath.Join(root, "old.txt")
+	newPath := filepath.Join(root, "new.txt")
+
+	if err := os.WriteFile(oldPath, []byte("hello"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := RenameEntry(root, "old.txt", "new.txt"); err != nil {
+		t.Fatalf("RenameEntry() error = %v", err)
+	}
+
+	if _, err := os.Stat(oldPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("old file should no longer exist")
+	}
+
+	content, err := os.ReadFile(newPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if string(content) != "hello" {
+		t.Fatalf("content = %q, want %q", content, "hello")
+	}
+}
+
+func TestRenameDirectory(t *testing.T) {
+	root := t.TempDir()
+
+	oldPath := filepath.Join(root, "old-folder")
+	newPath := filepath.Join(root, "new-folder")
+
+	if err := os.Mkdir(oldPath, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := RenameEntry(root, "old-folder", "new-folder"); err != nil {
+		t.Fatalf("RenameEntry() error = %v", err)
+	}
+
+	if _, err := os.Stat(oldPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("old directory should no longer exist")
+	}
+
+	info, err := os.Stat(newPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.IsDir() {
+		t.Fatal("renamed entry should be a directory")
+	}
+}
+
+func TestRenameRejectsExistingDestination(t *testing.T) {
+	root := t.TempDir()
+
+	for _, name := range []string{"old.txt", "new.txt"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(name), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	err := RenameEntry(root, "old.txt", "new.txt")
+	if err == nil {
+		t.Fatal("expected error when destination already exists")
+	}
+}
+
+func TestRenameRejectsInvalidNewName(t *testing.T) {
+	root := t.TempDir()
+
+	if err := os.WriteFile(filepath.Join(root, "old.txt"), nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range []string{"", ".", "..", "folder/new.txt", `folder\new.txt`} {
+		t.Run(name, func(t *testing.T) {
+			if err := RenameEntry(root, "old.txt", name); err == nil {
+				t.Fatalf("expected error for new name %q", name)
+			}
+		})
+	}
+}
+
+func TestRenameRejectsProjectRoot(t *testing.T) {
+	root := t.TempDir()
+
+	err := RenameEntry(root, ".", "renamed")
+	if err == nil {
+		t.Fatal("expected error when renaming project root")
+	}
+}
