@@ -9,37 +9,20 @@ import (
 	"github.com/iamchitta07/ctree/internal/fs"
 )
 
-type prefixSegemnt struct {
-	value       string
-	highlighted bool
-}
-
-func Render(tree *fs.Tree) string {
-	if tree == nil || tree.Root == nil {
-		return ""
-	}
-
-	var builder strings.Builder
-
-	builder.WriteString(tree.Root.Name)
-	builder.WriteByte('\n')
-
-	for i, node := range tree.Root.Children {
-		isLast := i == len(tree.Root.Children)-1
-		renderNode(&builder, node, "", isLast)
-	}
-	return builder.String()
-}
-
 func renderNode(builder *strings.Builder, node *fs.Node, prefix string, isLast bool) {
 	branch := "├── "
 	if isLast {
 		branch = "└── "
 	}
 
+	eleName := node.Name
+	if node.IsDir {
+		eleName += "/"
+	}
+
 	builder.WriteString(prefix)
 	builder.WriteString(branch)
-	builder.WriteString(node.Name)
+	builder.WriteString(eleName)
 
 	if node.HasSize {
 		builder.WriteString(" (")
@@ -69,6 +52,28 @@ func renderNode(builder *strings.Builder, node *fs.Node, prefix string, isLast b
 	}
 }
 
+func Render(tree *fs.Tree) string {
+	if tree == nil || tree.Root == nil {
+		return ""
+	}
+
+	var builder strings.Builder
+
+	eleName := tree.Root.Name
+	if tree.Root.IsDir {
+		eleName += "/"
+	}
+	builder.WriteString(eleName)
+	builder.WriteByte('\n')
+
+	for i, node := range tree.Root.Children {
+		isLast := i == len(tree.Root.Children)-1
+		renderNode(&builder, node, "", isLast)
+	}
+	return builder.String()
+}
+
+// Section for Find, highlighted tree
 func BuildHighlightSet(tree *fs.Tree, matches []fs.FindResult) map[string]struct{} {
 	highlighted := make(map[string]struct{})
 

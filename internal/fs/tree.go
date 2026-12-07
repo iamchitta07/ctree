@@ -35,9 +35,9 @@ type TreeOptions struct {
 }
 
 func directoryDepth(root, path string) (int, error) {
-	relativePath, err := filepath.Rel(root, path)
-	if err != nil {
-		return 0, fmt.Errorf("failed to get relative path: %w", err)
+	relativePath, err := filepath.Rel(root, path) // Returns the relative path between root and path
+	if err != nil {                               // No path between root and path
+		return 0, fmt.Errorf("Failed to get relative path: %w", err)
 	}
 
 	if relativePath == "." {
@@ -47,171 +47,42 @@ func directoryDepth(root, path string) (int, error) {
 	return len(strings.Split(relativePath, string(filepath.Separator))), nil
 }
 
-func BuildTree(opts TreeOptions) (*Tree, error) {
-	if opts.Depth < -1 {
-		return nil, fmt.Errorf("depth must be -1 or greater, got %d", opts.Depth)
+func recordWalkError(path, root string, walkErr error, nodes map[string]*Node) error {
+	if path == root {
+		return fmt.Errorf("Cannot access root directory %q: %w", root, walkErr)
 	}
 
-	if err := validateExcludePatterns(opts.Excludes); err != nil {
-		return nil, err
-	}
-
-	absRoot, err := filepath.Abs(opts.Root)
-	if err != nil {
-		return nil, fmt.Errorf("failed to root path: %w", err)
-	}
-
-	nodes := make(map[string]*Node)
-
-	err = filepath.WalkDir(absRoot, func(path string, entry stdfs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			if !os.IsPermission(walkErr) {
-				return fmt.Errorf("walk %q: %w", path, walkErr)
-			}
-
-			return recordWalkError(path, absRoot, walkErr, nodes)
-		}
-
-		if path == absRoot && !entry.IsDir() {
-			return fmt.Errorf("root path %q is not a directory", absRoot)
-		}
-
-		depth, err := directoryDepth(absRoot, path)
-		if err != nil {
-			return err
-		}
-
-		if opts.Depth != -1 && depth > opts.Depth {
-			if entry.IsDir() {
-				return stdfs.SkipDir
-			}
-			return nil
-		}
-
-		if path != absRoot {
-			excluded, err := isExcluded(entry.Name(), opts.Excludes)
-			if err != nil {
-				return err
-			}
-
-			if excluded {
-				if entry.IsDir() {
-					return stdfs.SkipDir
-				}
-				return nil
-			}
-		}
-
-		if !opts.IncludeHidden && path != absRoot {
-			hidden, err := isHidden(path)
-
-			if err != nil {
-				return fmt.Errorf("check hidden entry %q: %w", path, err)
-			}
-
-			if hidden {
-				if entry.IsDir() {
-					return stdfs.SkipDir
-				}
-				return nil
-			}
-		}
-
-		if opts.DirsOnly && !entry.IsDir() {
-			return nil
-		}
-
-		isSymlink := entry.Type()&stdfs.ModeSymlink != 0
-
-		node := &Node{
-			Name:      entry.Name(),
-			Path:      path,
-			IsDir:     entry.IsDir(),
-			IsSymlink: isSymlink,
-		}
-
-		if opts.ShowSize && !node.IsDir {
-			info, err := entry.Info()
-			if err != nil {
-				node.SizeError = err.Error()
-			} else {
-				node.Size = info.Size()
-				node.HasSize = true
-			}
-		}
-
-		nodes[path] = node
-
-		if path != absRoot {
-			parentPath := filepath.Dir(path)
-
-			parent, ok := nodes[parentPath]
-			if !ok {
-				return fmt.Errorf("parent node not found for %q", path)
-			}
-			parent.Children = append(parent.Children, node)
-		}
-
-		if entry.IsDir() && opts.Depth != -1 && depth == opts.Depth {
-			return stdfs.SkipDir
-		}
-
+	if node, ok := nodes[path]; ok {
+		node.Error = walkErr.Error()
 		return nil
-	})
-
-	if err != nil {
-		return nil, fmt.Errorf("build directory tree: %w", err)
 	}
 
-	root, ok := nodes[absRoot]
+	node := &Node{
+		Name:  filepath.Base(path),
+		Path:  path,
+		Error: walkErr.Error(),
+	}
+
+	parentPath := filepath.Dir(path) // Returns parent(directory) of the current file or directory
+	parent, ok := nodes[parentPath]
 	if !ok {
-		return nil, fmt.Errorf("root node not found for %q", absRoot)
+		return fmt.Errorf("Cannot attach inaccessible entry %q: parent %q not found: %w", path, parentPath, walkErr)
 	}
 
-	sortTree(root)
+	parent.Children = append(parent.Children, node)
+	nodes[path] = node
 
-	return &Tree{
-		Root: root,
-	}, nil
-}
-
-func (t *Tree) Walk(fn func(*Node) error) error {
-	if t == nil || t.Root == nil {
-		return nil
-	}
-	return walkNode(t.Root, fn)
-}
-
-func walkNode(node *Node, fn func(*Node) error) error {
-	if node == nil {
-		return nil
-	}
-
-	if err := fn(node); err != nil {
-		return err
-	}
-
-	for _, child := range node.Children {
-		if err := walkNode(child, fn); err != nil {
-			return err
-		}
-
-	}
 	return nil
 }
 
 func validateExcludePatterns(patterns []string) error {
 	for _, pattern := range patterns {
 		if pattern == "" {
-			return fmt.Errorf("exclude pattern cannot be empty")
+			return fmt.Errorf("Exclude pattern cannot be empty")
 		}
 
-		if _, err := filepath.Match(pattern, ""); err != nil {
-			return fmt.Errorf(
-				"invalid exclude pattern %q: %w",
-				pattern,
-				err,
-			)
+		if _, err := filepath.Match(pattern, ""); err != nil { // Check valid glob syntax, if the pattern contains invalid glob syntax, return an error
+			return fmt.Errorf("Invalid exclude pattern %q: %w", pattern, err)
 		}
 	}
 
@@ -220,9 +91,9 @@ func validateExcludePatterns(patterns []string) error {
 
 func isExcluded(name string, patterns []string) (bool, error) {
 	for _, pattern := range patterns {
-		matched, err := filepath.Match(pattern, name)
+		matched, err := filepath.Match(pattern, name) // Checks that the file/ dir is in excludes list using glob pattern
 		if err != nil {
-			return false, fmt.Errorf("match exclude pattern %q against %q: %w", pattern, name, err)
+			return false, fmt.Errorf("Match exclude pattern %q against %q: %w", pattern, name, err)
 		}
 
 		if matched {
@@ -260,29 +131,166 @@ func sortTree(node *Node) {
 	}
 }
 
-func recordWalkError(path, root string, walkErr error, nodes map[string]*Node) error {
-	if path == root {
-		return fmt.Errorf("cannot access root directory %q: %w", root, walkErr)
+func BuildTree(opts TreeOptions) (*Tree, error) {
+	if opts.Depth < -1 {
+		return nil, fmt.Errorf("Depth must be -1 or greater, got %d", opts.Depth)
 	}
 
-	if node, ok := nodes[path]; ok {
-		node.Error = walkErr.Error()
+	if err := validateExcludePatterns(opts.Excludes); err != nil {
+		return nil, err
+	}
+
+	absRoot, err := filepath.Abs(opts.Root) // Converts a relative file path into an absolute path, a path starting from the root directory
+	if err != nil {
+		return nil, fmt.Errorf("Failed to root path: %w", err)
+	}
+
+	nodes := make(map[string]*Node)
+
+	err = filepath.WalkDir(absRoot, func(path string, entry stdfs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if !os.IsPermission(walkErr) { // Checks wether it is os permission error or not, if not then other error has occurred
+				return fmt.Errorf("Walk %q: %w", path, walkErr)
+			}
+
+			// If os permission related error has occurred
+			return recordWalkError(path, absRoot, walkErr, nodes)
+		}
+
+		if path == absRoot && !entry.IsDir() {
+			return fmt.Errorf("Root path %q is not a directory", absRoot)
+		}
+
+		depth, err := directoryDepth(absRoot, path)
+		if err != nil {
+			return err
+		}
+
+		if opts.Depth != -1 && depth > opts.Depth {
+			if entry.IsDir() {
+				return stdfs.SkipDir
+			}
+			
+			return nil
+		}
+
+		if path != absRoot {
+			excluded, err := isExcluded(entry.Name(), opts.Excludes)
+			if err != nil {
+				return err
+			}
+
+			if excluded {
+				if entry.IsDir() {
+					return stdfs.SkipDir
+				}
+
+				return nil
+			}
+		}
+
+		// If hidden is not included, then check if the file/ dir is hidden or not
+		if !opts.IncludeHidden && path != absRoot {
+			hidden, err := isHidden(path)
+
+			if err != nil {
+				return fmt.Errorf("Check hidden entry %q: %w", path, err)
+			}
+
+			// If hidden dir/ file is found, skip the traversal
+			if hidden {
+				if entry.IsDir() {
+					return stdfs.SkipDir
+				}
+
+				return nil
+			}
+		}
+
+		// If dirsOnly is enabled, then skip the traversal of files
+		if opts.DirsOnly && !entry.IsDir() {
+			return nil
+		}
+
+		// Check if the file/ dir is a symlink
+		isSymlink := entry.Type()&stdfs.ModeSymlink != 0
+
+		node := &Node{
+			Name:      entry.Name(),
+			Path:      path,
+			IsDir:     entry.IsDir(),
+			IsSymlink: isSymlink,
+		}
+
+		// If showSize is enabled, then get the size of the file
+		if opts.ShowSize && !node.IsDir {
+			info, err := entry.Info()
+			if err != nil {
+				node.SizeError = err.Error()
+			} else {
+				node.Size = info.Size()
+				node.HasSize = true
+			}
+		}
+
+		nodes[path] = node
+
+		if path != absRoot {
+			parentPath := filepath.Dir(path)
+
+			parent, ok := nodes[parentPath]
+			if !ok {
+				return fmt.Errorf("Parent node not found for %q", path)
+			}
+			parent.Children = append(parent.Children, node)
+		}
+
+		if entry.IsDir() && opts.Depth != -1 && depth == opts.Depth {
+			return stdfs.SkipDir
+		}
+
+		return nil
+	})
+
+	if err != nil {
+		return nil, fmt.Errorf("Build directory tree: %w", err)
+	}
+
+	root, ok := nodes[absRoot]
+	if !ok {
+		return nil, fmt.Errorf("Root node not found for %q", absRoot)
+	}
+
+	sortTree(root)
+
+	return &Tree{
+		Root: root,
+	}, nil
+}
+
+func walkNode(node *Node, fn func(*Node) error) error {
+	if node == nil {
 		return nil
 	}
 
-	node := &Node{
-		Name:  filepath.Base(path),
-		Path:  path,
-		Error: walkErr.Error(),
-	}
-	parentPath := filepath.Dir(path)
-	parent, ok := nodes[parentPath]
-	if !ok {
-		return fmt.Errorf("cannot attach inaccessible entry %q: parent %q not found: %w", path, parentPath, walkErr)
+	if err := fn(node); err != nil {
+		return err
 	}
 
-	parent.Children = append(parent.Children, node)
-	nodes[path] = node
+	for _, child := range node.Children {
+		if err := walkNode(child, fn); err != nil {
+			return err
+		}
+
+	}
 
 	return nil
+}
+
+func (t *Tree) Walk(fn func(*Node) error) error {
+	if t == nil || t.Root == nil {
+		return nil
+	}
+
+	return walkNode(t.Root, fn)
 }

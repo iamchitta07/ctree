@@ -17,7 +17,7 @@ func newEditCmd(cfg *rootConfig) *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !cmd.Flags().Changed("content") {
-				return fmt.Errorf("the --content flag is required")
+				return fmt.Errorf("The --content flag is required")
 			}
 
 			if err := fs.EditFile(cfg.path, args[0], content); err != nil {
@@ -25,17 +25,11 @@ func newEditCmd(cfg *rootConfig) *cobra.Command {
 			}
 
 			_, err := fmt.Fprintf(cmd.OutOrStdout(), "Update file: %s\n", args[0])
-
 			return err
 		},
 	}
 
-	editCmd.Flags().StringVar(
-		&content,
-		"content",
-		"",
-		"New content to write into the file.",
-	)
+	editCmd.Flags().StringVar(&content, "content", "", "New content to write into the file.")
 
 	return editCmd
 }

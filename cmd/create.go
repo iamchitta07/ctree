@@ -14,31 +14,40 @@ func newCreateCmd(cfg *rootConfig) *cobra.Command {
 	}
 
 	fileCmd := &cobra.Command{
-		Use:   "file <path>",
-		Short: "Create a file",
-		Args:  cobra.ExactArgs(1),
+		Use:   "file <...path>",
+		Short: "Create files",
+		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := fs.CreateFile(cfg.path, args[0]); err != nil {
-				return err
+			for _, fileName := range args {
+				if err := fs.CreateFile(cfg.path, fileName); err != nil {
+					return err
+				}
+
+				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Create file: %s\n", fileName); err != nil {
+					return err
+				}
 			}
 
-			_, err := fmt.Fprintf(cmd.OutOrStdout(), "Create file: %s\n", args[0])
-
-			return err
+			return nil
 		},
 	}
 
 	dirCmd := &cobra.Command{
-		Use:   "dir <path>",
-		Short: "Create a directory",
-		Args:  cobra.ExactArgs(1),
+		Use:   "dir <...path>",
+		Short: "Create directories",
+		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := fs.CreateDir(cfg.path, args[0]); err != nil {
-				return err
+			for _, dirName := range args {
+				if err := fs.CreateDir(cfg.path, dirName); err != nil {
+					return err
+				}
+
+				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Create directory: %s\n", dirName); err != nil {
+					return err
+				}
 			}
 
-			_, err := fmt.Fprintf(cmd.OutOrStdout(), "Create drectory: %s", args[0])
-			return err
+			return nil
 		},
 	}
 

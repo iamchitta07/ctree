@@ -24,12 +24,11 @@ func newTreeCmd(cfg *rootConfig) *cobra.Command {
 		Use:   "tree [path]",
 		Short: "Display the directory tree",
 		Long:  "Display a structured tree representation of a directory.",
-
-		Args: cobra.MaximumNArgs(1),
-
+		Args:  cobra.MaximumNArgs(1), // Maximum arguments is 1 
 		RunE: func(cmd *cobra.Command, args []string) error {
 			rootPath := cfg.path
 
+			// If any path(argument) is provided it will get override with the root path
 			if len(args) == 1 {
 				rootPath = args[0]
 			}
@@ -46,28 +45,28 @@ func newTreeCmd(cfg *rootConfig) *cobra.Command {
 			tree, err := fs.BuildTree(options)
 
 			if err != nil {
-				return fmt.Errorf("tree command: %w", err)
+				return fmt.Errorf("Tree command: %w", err)
 			}
 
 			content := render.Render(tree)
 
 			if _, err = fmt.Fprint(cmd.OutOrStdout(), content); err != nil {
-				return fmt.Errorf("display tree: %w", err)
+				return fmt.Errorf("Display tree: %w", err)
 			}
 
 			if export {
 				outputPath := output
 
-				if !filepath.IsAbs(outputPath) {
-					outputPath = filepath.Join(tree.Root.Path, outputPath)
+				if !filepath.IsAbs(outputPath) { // Check wether it is absolute path or not, if not means relative path
+					outputPath = filepath.Join(tree.Root.Path, outputPath) // Joining the relative output path with the root path
 				}
 
 				if err := fs.ExportTree(outputPath, content); err != nil {
-					return fmt.Errorf("export tree: %w", err)
+					return fmt.Errorf("Export tree: %w", err)
 				}
 
 				if _, err = fmt.Fprintf(cmd.ErrOrStderr(), "Tree exported to: %s\n", outputPath); err != nil {
-					return fmt.Errorf("report export status: %w", err)
+					return fmt.Errorf("Report export status: %w", err)
 				}
 			}
 

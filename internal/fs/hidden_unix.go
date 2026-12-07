@@ -8,7 +8,7 @@ import (
 )
 
 func isHiddenPlatform(path string) (bool, error) {
-	name := filepath.Base(path)
+	name := filepath.Base(path) // It accepts a path and returns its last component (file or directory)
 
 	return strings.HasPrefix(name, "."), nil
 }

@@ -23,7 +23,6 @@ func newRenameCmd(cfg *rootConfig) *cobra.Command {
 
 			_, err := fmt.Fprintf(cmd.OutOrStdout(), "Rename %s to %s\n", source, newName)
 			return err
-
 		},
 	}
 	return renameCmd

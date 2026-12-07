@@ -14,33 +14,42 @@ func newDeleteCmd(cfg *rootConfig) *cobra.Command {
 	}
 
 	fileCmd := &cobra.Command{
-		Use:   "file <path>",
-		Short: "Delete a file",
-		Args:  cobra.ExactArgs(1),
+		Use:   "file <...path>",
+		Short: "Delete files",
+		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := fs.DeleteFile(cfg.path, args[0]); err != nil {
-				return err
+			for _, fileName := range args {
+				if err := fs.DeleteFile(cfg.path, fileName); err != nil {
+					return err
+				}
+
+				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Delete file: %s", fileName); err != nil {
+					return err
+				}
 			}
 
-			_, err := fmt.Fprintf(cmd.OutOrStdout(), "Delete file: %s", args[0])
-
-			return err
+			return nil
 		},
 	}
 
 	var recursive bool
 
 	dirCmd := &cobra.Command{
-		Use:   "dir <path>",
-		Short: "Delete a direcotry",
-		Args:  cobra.ExactArgs(1),
+		Use:   "dir <...path>",
+		Short: "Delete direcotries",
+		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := fs.DeleteDir(cfg.path, args[0], recursive); err != nil {
-				return err
-			}
+			for _, dirName := range args {
+				if err := fs.DeleteDir(cfg.path, dirName, recursive); err != nil {
+					return err
+				}
 
-			_, err := fmt.Fprintf(cmd.OutOrStdout(), "Delete directory: %s", args[0])
-			return err
+				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Delete directory: %s", dirName); err != nil {
+					return err
+				}
+			}
+			
+			return nil
 		},
 	}
 
