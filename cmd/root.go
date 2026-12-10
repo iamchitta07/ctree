@@ -73,6 +73,7 @@ func newRootCmd() *cobra.Command {
 	rootCmd.AddCommand(newDeleteCmd(config))
 	rootCmd.AddCommand(newEditCmd(config))
 	rootCmd.AddCommand(newRenameCmd(config))
+	rootCmd.AddCommand(newTUICmd(config))
 
 	return rootCmd
 }
