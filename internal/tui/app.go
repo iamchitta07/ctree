@@ -50,6 +50,11 @@ type model struct {
 	deleteDirView  bool
 	deleteDirInput textinput.Model
 	deletingDir    bool
+
+	confirmDelete     bool
+	pendingDelete     string
+	pendingDeleteType string
+	confirmSelected   int
 }
 
 func initialModel(rootPath string) model {
@@ -107,8 +112,9 @@ func initialModel(rootPath string) model {
 		excludeInput:  excludeInput,
 		filenameInput: filenameInput,
 		treeViewport:  viewport.New(80, 20),
-		findInput:     findInput,
-		findViewport:  findViewport,
+
+		findInput:    findInput,
+		findViewport: findViewport,
 
 		createFileInput: createFIleInput,
 
@@ -149,7 +155,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.deleteFileInput.SetValue("")
 
 		return m, nil
-		
+
 	case dirCreatedMsg:
 		m.creatingDir = false
 		if msg.err != nil {
@@ -241,6 +247,43 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.KeyMsg:
+		if m.confirmDelete {
+			switch msg.String() {
+			case "esc", "q":
+				m.confirmDelete = false
+				m.pendingDelete = ""
+				m.pendingDeleteType = ""
+				return m, nil
+
+			case "up", "w", "down", "s", "tab":
+				m.confirmSelected = 1 - m.confirmSelected
+
+			case "enter":
+				if m.confirmSelected == 0 {
+					m.confirmDelete = false
+					m.pendingDelete = ""
+					m.pendingDeleteType = ""
+					return m, nil
+				}
+
+				m.confirmDelete = false
+
+				switch m.pendingDeleteType {
+				case "file":
+					m.deletingFile = true
+					m.status = "Deleting files..."
+					return m, deleteFile(m.rootPath, m.pendingDelete)
+
+				case "directory":
+					m.deletingDir = true
+					m.status = "Deleting directories..."
+					return m, deleteDir(m.rootPath, m.pendingDelete)
+				}
+			}
+
+			return m, nil
+		}
+
 		if m.deleteFileView {
 			if m.deletingFile {
 				if msg.String() == "esc" {
@@ -266,9 +309,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, nil
 				}
 
-				m.deletingFile = true
-				m.status = "Deleting files..."
-				return m, deleteFile(m.rootPath, name)
+				m.pendingDeleteType = "file"
+				m.pendingDelete = name
+				m.confirmDelete = true
+				m.configSelected = 0
+				return m, nil
 			}
 
 			var cmd tea.Cmd
@@ -301,9 +346,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, nil
 				}
 
-				m.deletingDir = true
-				m.status = "Deleting directories..."
-				return m, deleteDir(m.rootPath, name)
+				m.pendingDelete = name
+				m.pendingDeleteType = "directory"
+				m.confirmDelete = true
+				m.configSelected = 0
+				return m, nil
 			}
 
 			var cmd tea.Cmd
@@ -654,6 +701,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m model) View() string {
+	if m.confirmDelete {
+		return m.viewConfirmDelete()
+	}
 	if m.deleteDirView {
 		return m.viewDeleteDir()
 	}

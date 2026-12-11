@@ -55,3 +55,46 @@ func (m model) viewDeleteDir() string {
 
 	return builder.String()
 }
+
+func (m model) viewConfirmDelete() string {
+	var builder strings.Builder
+
+	title := "Confirm File Deletion"
+	description := "The following files will be deleted:"
+
+	if m.pendingDeleteType == "directory" {
+		title = "Confirm Directory Deletion"
+		description = "The following directories and their contents will be deleted:"
+	}
+
+	builder.WriteString(titleStyle.Render(title))
+	builder.WriteString("\n\n")
+
+	builder.WriteString(subtitleStyle.Render(description))
+	builder.WriteString("\n\n")
+
+	for _, name := range strings.Fields(m.pendingDelete) {
+		builder.WriteString(normalItemStyle.Render("• " + name))
+		builder.WriteString("\n")
+	}
+
+	builder.WriteString("\n")
+
+	options := []string{"Cancel", "Confirm"}
+
+	for i, option := range options {
+		if i == m.confirmSelected {
+			builder.WriteString(selectedItemStyle.Render("> " + option))
+		} else {
+			builder.WriteString(normalItemStyle.Render("  " + option))
+		}
+
+		builder.WriteString("\n")
+	}
+
+	builder.WriteString(
+		helpStyle.Render("↑/W: Up • ↓/S: Down • Enter: Choose • Esc: Cancel"),
+	)
+
+	return builder.String()
+}
