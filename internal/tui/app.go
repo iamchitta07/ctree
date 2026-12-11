@@ -28,11 +28,28 @@ type model struct {
 	treeViewport   viewport.Model
 	generating     bool
 
-	findView     bool
-	findInput    textinput.Model
-	findResults  []fs.FindResult
-	findViewport viewport.Model
-	searching    bool
+	findView        bool
+	findInput       textinput.Model
+	findResults     []fs.FindResult
+	findViewport    viewport.Model
+	searching       bool
+	findResultsView bool
+
+	createFileView  bool
+	createFileInput textinput.Model
+	creatingFile    bool
+
+	createDirView  bool
+	createDirInput textinput.Model
+	creatingDir    bool
+
+	deleteFileView  bool
+	deleteFileInput textinput.Model
+	deletingFile    bool
+
+	deleteDirView  bool
+	deleteDirInput textinput.Model
+	deletingDir    bool
 }
 
 func initialModel(rootPath string) model {
@@ -52,10 +69,36 @@ func initialModel(rootPath string) model {
 	findInput.CharLimit = 256
 	findInput.Width = 40
 
+	createFIleInput := textinput.New()
+	createFIleInput.Placeholder = "Enter file names (White space separated)"
+	createFIleInput.CharLimit = 256
+	createFIleInput.Width = 80
+
+	deleteFileInput := textinput.New()
+	deleteFileInput.Placeholder = "Enter file names (White space separated)"
+	deleteFileInput.CharLimit = 256
+	deleteFileInput.Width = 80
+
+	createDirInput := textinput.New()
+	createDirInput.Placeholder = "Enter directory names (White space separated)"
+	createDirInput.CharLimit = 256
+	createDirInput.Width = 80
+
+	deleteDirInput := textinput.New()
+	deleteDirInput.Placeholder = "Enter directory names (White space separated)"
+	deleteDirInput.CharLimit = 256
+	deleteDirInput.Width = 80
+
+	findViewport := viewport.New(80, 20)
+
 	return model{
 		options: []string{
 			"Browse Tree",
 			"Find",
+			"Create File",
+			"Create Directory",
+			"Delete File",
+			"Delete Directory",
 			"Exit",
 		},
 		selected:      0,
@@ -65,6 +108,15 @@ func initialModel(rootPath string) model {
 		filenameInput: filenameInput,
 		treeViewport:  viewport.New(80, 20),
 		findInput:     findInput,
+		findViewport:  findViewport,
+
+		createFileInput: createFIleInput,
+
+		createDirInput: createDirInput,
+
+		deleteFileInput: deleteFileInput,
+
+		deleteDirInput: deleteDirInput,
 	}
 }
 
@@ -74,6 +126,54 @@ func (m model) Init() tea.Cmd {
 
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case dirDeletedMsg:
+		m.deletingDir = false
+		if msg.err != nil {
+			m.status = msg.err.Error()
+			return m, nil
+		}
+
+		m.status = fmt.Sprintf("Deleted directories: %s", msg.path)
+		m.deleteDirInput.SetValue("")
+
+		return m, nil
+
+	case fileDeletedMsg:
+		m.deletingFile = false
+		if msg.err != nil {
+			m.status = msg.err.Error()
+			return m, nil
+		}
+
+		m.status = fmt.Sprintf("Deleted files: %s", msg.path)
+		m.deleteFileInput.SetValue("")
+
+		return m, nil
+		
+	case dirCreatedMsg:
+		m.creatingDir = false
+		if msg.err != nil {
+			m.status = msg.err.Error()
+			return m, nil
+		}
+
+		m.status = fmt.Sprintf("Created directories: %s", msg.path)
+		m.createDirInput.SetValue("")
+
+		return m, nil
+
+	case fileCreatedMsg:
+		m.creatingFile = false
+		if msg.err != nil {
+			m.status = msg.err.Error()
+			return m, nil
+		}
+
+		m.status = fmt.Sprintf("Created files: %s", msg.path)
+		m.createFileInput.SetValue("")
+
+		return m, nil
+
 	case treeGeneratedMsg:
 		m.generating = false
 
@@ -96,6 +196,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		return m, nil
+
 	case tea.WindowSizeMsg:
 		width := msg.Width - 2
 		height := msg.Height - 3
@@ -113,7 +214,213 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		return m, nil
 
+	case findCompletedMsg:
+		m.searching = false
+
+		if msg.err != nil {
+			m.status = msg.err.Error()
+			m.findResults = nil
+			m.findResultsView = false
+			return m, nil
+		}
+
+		m.findResults = msg.results
+
+		if len(msg.results) == 0 {
+			m.status = "No matching files or directories found."
+			m.findResultsView = false
+			return m, nil
+		}
+
+		m.status = fmt.Sprintf("Found %d matching entries.", len(msg.results))
+
+		m.findViewport.SetContent(renderFindResults(m.findResults))
+		m.findViewport.GotoTop()
+		m.findResultsView = true
+
+		return m, nil
+
 	case tea.KeyMsg:
+		if m.deleteFileView {
+			if m.deletingFile {
+				if msg.String() == "esc" {
+					m.deleteFileView = false
+					m.deleteFileInput.Blur()
+					m.status = ""
+				}
+				return m, nil
+			}
+
+			switch msg.String() {
+			case "esc", "q":
+				m.deleteFileView = false
+				m.deleteFileInput.Blur()
+				m.status = ""
+				return m, nil
+
+			case "enter":
+				name := strings.TrimSpace(m.deleteFileInput.Value())
+
+				if name == "" {
+					m.status = "Please enter file names."
+					return m, nil
+				}
+
+				m.deletingFile = true
+				m.status = "Deleting files..."
+				return m, deleteFile(m.rootPath, name)
+			}
+
+			var cmd tea.Cmd
+			m.deleteFileInput, cmd = m.deleteFileInput.Update(msg)
+			return m, cmd
+		}
+
+		if m.deleteDirView {
+			if m.deletingDir {
+				if msg.String() == "esc" {
+					m.deleteDirView = false
+					m.deleteDirInput.Blur()
+					m.status = ""
+				}
+				return m, nil
+			}
+
+			switch msg.String() {
+			case "esc", "q":
+				m.deleteDirView = false
+				m.deleteDirInput.Blur()
+				m.status = ""
+				return m, nil
+
+			case "enter":
+				name := strings.TrimSpace(m.deleteDirInput.Value())
+
+				if name == "" {
+					m.status = "Please enter directory names."
+					return m, nil
+				}
+
+				m.deletingDir = true
+				m.status = "Deleting directories..."
+				return m, deleteDir(m.rootPath, name)
+			}
+
+			var cmd tea.Cmd
+			m.deleteDirInput, cmd = m.deleteDirInput.Update(msg)
+			return m, cmd
+		}
+
+		if m.createDirView {
+			if m.creatingDir {
+				if msg.String() == "esc" {
+					m.createDirView = false
+					m.createDirInput.Blur()
+					m.status = ""
+				}
+				return m, nil
+			}
+
+			switch msg.String() {
+			case "esc", "q":
+				m.createDirView = false
+				m.createDirInput.Blur()
+				m.status = ""
+				return m, nil
+
+			case "enter":
+				name := strings.TrimSpace(m.createDirInput.Value())
+
+				if name == "" {
+					m.status = "Please enter directory names."
+					return m, nil
+				}
+
+				m.creatingDir = true
+				m.status = "Creating directories..."
+				return m, createDir(m.rootPath, name)
+			}
+
+			var cmd tea.Cmd
+			m.createDirInput, cmd = m.createDirInput.Update(msg)
+			return m, cmd
+		}
+
+		if m.createFileView {
+			if m.creatingFile {
+				if msg.String() == "esc" {
+					m.createFileView = false
+					m.createFileInput.Blur()
+					m.status = ""
+				}
+				return m, nil
+			}
+
+			switch msg.String() {
+			case "esc", "q":
+				m.createFileView = false
+				m.createFileInput.Blur()
+				m.status = ""
+				return m, nil
+
+			case "enter":
+				name := strings.TrimSpace(m.createFileInput.Value())
+
+				if name == "" {
+					m.status = "Please enter file names."
+					return m, nil
+				}
+
+				m.creatingFile = true
+				m.status = "Creating files..."
+				return m, createFile(m.rootPath, name)
+			}
+
+			var cmd tea.Cmd
+			m.createFileInput, cmd = m.createFileInput.Update(msg)
+			return m, cmd
+		}
+
+		if m.findResultsView {
+			switch msg.String() {
+			case "esc":
+				m.findResultsView = false
+				return m, nil
+			}
+
+			var cmd tea.Cmd
+			m.findViewport, cmd = m.findViewport.Update(msg)
+			return m, cmd
+		}
+
+		if m.findView {
+			if m.searching {
+				return m, nil
+			}
+			switch msg.String() {
+			case "esc", "q":
+				m.findView = false
+				m.findInput.Blur()
+				m.status = ""
+				return m, nil
+
+			case "enter":
+				pattern := strings.TrimSpace(m.findInput.Value())
+				if pattern == "" {
+					m.status = "Please enter a search pattern"
+					return m, nil
+				}
+
+				m.searching = true
+				m.status = "Searching..."
+				return m, searchFiles(m.rootPath, pattern)
+			}
+
+			var cmd tea.Cmd
+			m.findInput, cmd = m.findInput.Update(msg)
+			return m, cmd
+		}
+
 		if m.treeOutputView {
 			switch msg.String() {
 			case "ctrl+c":
@@ -298,7 +605,44 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.status = ""
 
 			case "Find":
-				m.status = "Find is coming soon."
+				m.findView = true
+				m.findInput.SetValue("")
+				m.findInput.Focus()
+				m.status = ""
+
+				return m, textinput.Blink
+
+			case "Create File":
+				m.createFileView = true
+				m.createFileInput.SetValue("")
+				m.createFileInput.Focus()
+				m.status = ""
+
+				return m, textinput.Blink
+
+			case "Create Directory":
+				m.createDirView = true
+				m.createDirInput.SetValue("")
+				m.createDirInput.Focus()
+				m.status = ""
+
+				return m, textinput.Blink
+
+			case "Delete File":
+				m.deleteFileView = true
+				m.deleteFileInput.SetValue("")
+				m.deleteFileInput.Focus()
+				m.status = ""
+
+				return m, textinput.Blink
+
+			case "Delete Directory":
+				m.deleteDirView = true
+				m.deleteDirInput.SetValue("")
+				m.deleteDirInput.Focus()
+				m.status = ""
+
+				return m, textinput.Blink
 
 			case "Exit":
 				return m, tea.Quit
@@ -310,6 +654,29 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m model) View() string {
+	if m.deleteDirView {
+		return m.viewDeleteDir()
+	}
+
+	if m.deleteFileView {
+		return m.viewDeleteFile()
+	}
+
+	if m.createDirView {
+		return m.viewCreateDir()
+	}
+	if m.createFileView {
+		return m.viewCreateFile()
+	}
+
+	if m.findResultsView {
+		return m.viewFindResults()
+	}
+
+	if m.findView {
+		return m.viewFind()
+	}
+
 	if m.treeOutputView {
 		return m.viewTree()
 	}
