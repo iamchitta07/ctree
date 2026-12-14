@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
@@ -55,6 +56,15 @@ type model struct {
 	pendingDelete     string
 	pendingDeleteType string
 	confirmSelected   int
+
+	editFileView      bool
+	editFilePath      string
+	editFilePathInput textinput.Model
+	editFilePathView  bool
+	editFileContent   textarea.Model
+
+	loadingFile bool
+	savingFile  bool
 }
 
 func initialModel(rootPath string) model {
@@ -94,6 +104,15 @@ func initialModel(rootPath string) model {
 	deleteDirInput.CharLimit = 256
 	deleteDirInput.Width = 80
 
+	editFileInput := textinput.New()
+	editFileInput.Placeholder = "ctree.txt"
+	editFileInput.CharLimit = 256
+	editFileInput.Width = 80
+
+	editFileContent := textarea.New()
+	editFileContent.SetWidth(80)
+	editFileContent.SetHeight(20)
+
 	findViewport := viewport.New(80, 20)
 
 	return model{
@@ -104,6 +123,7 @@ func initialModel(rootPath string) model {
 			"Create Directory",
 			"Delete File",
 			"Delete Directory",
+			"Edit File",
 			"Exit",
 		},
 		selected:      0,
@@ -123,6 +143,9 @@ func initialModel(rootPath string) model {
 		deleteFileInput: deleteFileInput,
 
 		deleteDirInput: deleteDirInput,
+
+		editFilePathInput: editFileInput,
+		editFileContent:   editFileContent,
 	}
 }
 
@@ -132,6 +155,30 @@ func (m model) Init() tea.Cmd {
 
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case fileSavedMsg:
+		m.savingFile = false
+
+		if msg.err != nil {
+			m.status = msg.err.Error()
+			return m, nil
+		}
+
+		m.status = fmt.Sprintf("Saved successfully: %s", msg.path)
+		return m, nil
+
+	case fileLoadedMsg:
+		m.loadingFile = false
+		if msg.err != nil {
+			m.status = msg.err.Error()
+			return m, nil
+		}
+
+		m.editFileContent.SetValue(msg.content)
+		m.editFilePath = msg.path
+		m.editFileView = true
+
+		return m, m.editFileContent.Focus()
+
 	case dirDeletedMsg:
 		m.deletingDir = false
 		if msg.err != nil {
@@ -218,6 +265,20 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.treeViewport.Width = width
 		m.treeViewport.Height = height
 
+		editorWidth := msg.Width - 4
+		editorHeight := msg.Height - 9
+
+		if editorWidth < 1 {
+			editorWidth = 1
+		}
+
+		if editorHeight < 1 {
+			editorHeight = 1
+		}
+
+		m.editFileContent.SetWidth(editorWidth)
+		m.editFileContent.SetHeight(editorHeight)
+
 		return m, nil
 
 	case findCompletedMsg:
@@ -247,6 +308,60 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.KeyMsg:
+		if m.editFileView {
+			if m.savingFile {
+				return m, nil
+			}
+
+			switch msg.String() {
+			case "ctrl+s":
+				m.savingFile = true
+				m.status = "Saving file..."
+
+				return m, saveFile(
+					m.rootPath,
+					m.editFilePath,
+					m.editFileContent.Value(),
+				)
+
+			case "esc":
+				m.editFileView = false
+				m.status = ""
+				return m, nil
+			}
+
+			var cmd tea.Cmd
+			m.editFileContent, cmd = m.editFileContent.Update(msg)
+			return m, cmd
+		}
+
+		if m.editFilePathView {
+			if m.loadingFile {
+				return m, nil
+			}
+			switch msg.String() {
+			case "esc":
+				m.editFilePathView = false
+				m.status = ""
+				return m, nil
+
+			case "enter":
+				path := strings.TrimSpace(m.editFilePathInput.Value())
+				if path == "" {
+					m.status = "Please enter a file path."
+					return m, nil
+				}
+
+				m.loadingFile = true
+				m.status = "Loading file..."
+				return m, loadFile(m.rootPath, path)
+			default:
+				var cmd tea.Cmd
+				m.editFilePathInput, cmd = m.editFilePathInput.Update(msg)
+				return m, cmd
+			}
+		}
+
 		if m.confirmDelete {
 			switch msg.String() {
 			case "esc", "q":
@@ -691,6 +806,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 				return m, textinput.Blink
 
+			case "Edit File":
+				m.editFilePathView = true
+				m.editFilePathInput.SetValue("")
+				m.editFilePathInput.Focus()
+				m.status = ""
+				return m, textinput.Blink
+
 			case "Exit":
 				return m, tea.Quit
 			}
@@ -701,6 +823,14 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m model) View() string {
+	if m.editFileView {
+		return m.viewEditFile()
+	}
+
+	if m.editFilePathView {
+		return m.viewEditFilePath()
+	}
+
 	if m.confirmDelete {
 		return m.viewConfirmDelete()
 	}

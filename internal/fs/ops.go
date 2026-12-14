@@ -76,7 +76,7 @@ func resolveOperationPath(root, target string) (string, error) {
 }
 
 func isOutsideRoot(relative string) bool {
-	return relative == ".." || filepath.IsAbs(relative) || strings.HasPrefix(relative, ".." + string(filepath.Separator))
+	return relative == ".." || filepath.IsAbs(relative) || strings.HasPrefix(relative, ".."+string(filepath.Separator))
 }
 
 func resolveExistingPath(target string) (string, error) {
@@ -91,7 +91,7 @@ func resolveExistingPath(target string) (string, error) {
 			for i := len(remaining) - 1; i >= 0; i-- {
 				resolved = filepath.Join(resolved, remaining[i])
 			}
-		
+
 			return filepath.Clean(resolved), nil
 		}
 		if !errors.Is(err, os.ErrNotExist) {
@@ -125,7 +125,7 @@ func CreateFile(root, target string) error {
 		return fmt.Errorf("Resolve file path: %w", err)
 	}
 
-	file, err := os.OpenFile(absTarget, os.O_WRONLY | os.O_CREATE | os.O_EXCL, 0644)
+	file, err := os.OpenFile(absTarget, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
 	if err != nil {
 		return fmt.Errorf("Create file %q: %w", absTarget, err)
 	}
@@ -265,7 +265,7 @@ func EditFile(root, target, content string) error {
 		return fmt.Errorf("Resolve file path: %w", err)
 	}
 
-	file, err := os.OpenFile(resolved, os.O_WRONLY |os.O_TRUNC, 0)
+	file, err := os.OpenFile(resolved, os.O_WRONLY|os.O_TRUNC, 0)
 	if err != nil {
 		return fmt.Errorf("Open file %q for editing %w", resolved, err)
 	}
@@ -341,4 +341,31 @@ func RenameEntry(root, source, newName string) error {
 	}
 
 	return nil
+}
+
+func ReadFile(root, target string) ([]byte, error) {
+	resolvedPath, err := resolveOperationPath(root, target)
+	if err != nil {
+		return nil, fmt.Errorf("Resolve file path: %w", err)
+	}
+
+	info, err := os.Lstat(resolvedPath)
+	if err != nil {
+		return nil, fmt.Errorf("Inspect file: %w", err)
+	}
+
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("Symbolic links are not allowed: %s", target)
+	}
+
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("Not a regular file: %s", target)
+	}
+
+	content, err := os.ReadFile(resolvedPath)
+	if err != nil {
+		return nil, fmt.Errorf("Read file: %w", err)
+	}
+
+	return content, nil
 }

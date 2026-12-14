@@ -521,3 +521,59 @@ func TestRenameRejectsProjectRoot(t *testing.T) {
 		t.Fatal("expected error when renaming project root")
 	}
 }
+
+func TestReadFile(t *testing.T) {
+	t.Run("reads existing file", func(t *testing.T) {
+		root := t.TempDir()
+		expected := "hello from ctree"
+
+		err := os.WriteFile(
+			filepath.Join(root, "hello.txt"),
+			[]byte(expected),
+			0644,
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		content, err := ReadFile(root, "hello.txt")
+		if err != nil {
+			t.Fatalf("ReadFile() error = %v", err)
+		}
+
+		if string(content) != expected {
+			t.Errorf("ReadFile() = %q, want %q", content, expected)
+		}
+	})
+
+	t.Run("rejects missing file", func(t *testing.T) {
+		root := t.TempDir()
+
+		_, err := ReadFile(root, "missing.txt")
+		if err == nil {
+			t.Fatal("expected error for missing file")
+		}
+	})
+
+	t.Run("rejects directory", func(t *testing.T) {
+		root := t.TempDir()
+
+		if err := os.Mkdir(filepath.Join(root, "folder"), 0755); err != nil {
+			t.Fatal(err)
+		}
+
+		_, err := ReadFile(root, "folder")
+		if err == nil {
+			t.Fatal("expected error when reading directory")
+		}
+	})
+
+	t.Run("rejects path outside root", func(t *testing.T) {
+		root := t.TempDir()
+
+		_, err := ReadFile(root, "../outside.txt")
+		if err == nil {
+			t.Fatal("expected error for path outside root")
+		}
+	})
+}
