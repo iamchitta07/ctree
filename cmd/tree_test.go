@@ -20,7 +20,7 @@ func TestTreeCommand(t *testing.T) {
 		wantErrContains string
 	}{
 		{
-			name: "valid target directory",
+			name: "Valid target directory",
 			args: []string{
 				"tree",
 				"--path",
@@ -29,23 +29,24 @@ func TestTreeCommand(t *testing.T) {
 			wantOutput: "001",
 		},
 		{
-			name: "invalid target directory",
+			name: "Invalid target directory",
 			args: []string{
 				"tree",
 				"--path",
 				missingDir,
 			},
 			wantErr:         true,
-			wantErrContains: "access target directory",
+			wantErrContains: "Access target directory",
 		},
 		{
-			name: "unexpected positional argument",
+			name: "Unexpected positional argument",
 			args: []string{
 				"tree",
 				"unexpected",
+				"extra",
 			},
 			wantErr:         true,
-			wantErrContains: "build directory tree:",
+			wantErrContains: "Accepts at most 1 arg(s)",
 		},
 	}
 	for _, tt := range tests {
@@ -61,12 +62,12 @@ func TestTreeCommand(t *testing.T) {
 
 			if tt.wantErr {
 				if err == nil {
-					t.Fatal("expected an error, got nil")
+					t.Fatal("Expected an error, got nil")
 				}
 				if tt.wantErrContains != "" &&
-					!strings.Contains(err.Error(), tt.wantErrContains) {
+					!strings.Contains(strings.ToLower(err.Error()), strings.ToLower(tt.wantErrContains)) {
 					t.Fatalf(
-						"expected error containing %q, got %q",
+						"Expected error containing %q, got %q",
 						tt.wantErrContains,
 						err.Error(),
 					)
@@ -75,12 +76,12 @@ func TestTreeCommand(t *testing.T) {
 				return
 			}
 			if err != nil {
-				t.Fatalf("unexpected error: %v", err)
+				t.Fatalf("Unexpected error: %v", err)
 			}
 
 			if !strings.Contains(stdout.String(), tt.wantOutput) {
 				t.Fatalf(
-					"expected output containing %q, got %q",
+					"Expected output containing %q, got %q",
 					tt.wantOutput,
 					stdout.String(),
 				)

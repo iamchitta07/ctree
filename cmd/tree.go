@@ -16,6 +16,7 @@ func newTreeCmd(cfg *rootConfig) *cobra.Command {
 		includesHidden bool
 		dirsOnly       bool
 		showSize       bool
+		gitIgnore      bool
 		export         bool
 		output         string
 	)
@@ -24,8 +25,11 @@ func newTreeCmd(cfg *rootConfig) *cobra.Command {
 		Use:   "tree [path]",
 		Short: "Display the directory tree",
 		Long:  "Display a structured tree representation of a directory.",
-		Args:  cobra.MaximumNArgs(1), // Maximum arguments is 1 
+		Args:  usageArgs(cobra.MaximumNArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if depth < -1 {
+				return fmt.Errorf("%w: --depth must be -1 or greater", errUsage)
+			}
 			rootPath := cfg.path
 
 			// If any path(argument) is provided it will get override with the root path
@@ -40,6 +44,7 @@ func newTreeCmd(cfg *rootConfig) *cobra.Command {
 				IncludeHidden: includesHidden,
 				DirsOnly:      dirsOnly,
 				ShowSize:      showSize,
+				GitIgnore:     gitIgnore,
 			}
 
 			tree, err := fs.BuildTree(options)
@@ -61,7 +66,7 @@ func newTreeCmd(cfg *rootConfig) *cobra.Command {
 					outputPath = filepath.Join(tree.Root.Path, outputPath) // Joining the relative output path with the root path
 				}
 
-				if err := fs.ExportTree(outputPath, content); err != nil {
+				if err := fs.ExportTreeWithinRoot(tree.Root.Path, outputPath, content); err != nil {
 					return fmt.Errorf("Export tree: %w", err)
 				}
 
@@ -79,6 +84,7 @@ func newTreeCmd(cfg *rootConfig) *cobra.Command {
 	treeCmd.Flags().BoolVarP(&includesHidden, "all", "a", false, "Include hidden files and directories")
 	treeCmd.Flags().BoolVarP(&dirsOnly, "dirs-only", "D", false, "Show only directories")
 	treeCmd.Flags().BoolVarP(&showSize, "size", "s", false, "Show file sizes")
+	treeCmd.Flags().BoolVarP(&gitIgnore, "gitignore", "g", false, "Exclude patterns from the root .gitignore")
 	treeCmd.Flags().BoolVarP(&export, "export", "x", false, "Export the tree to a file")
 	treeCmd.Flags().StringVarP(&output, "output", "o", "ctree.txt", "Output filename when exporting")
 
