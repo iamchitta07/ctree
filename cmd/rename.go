@@ -12,7 +12,7 @@ func newRenameCmd(cfg *rootConfig) *cobra.Command {
 		Use:   "rename <source> <new-name>",
 		Short: "Rename a file or directory",
 		Long:  "Rename an existing file or directory within its current parent directory",
-		Args:  cobra.ExactArgs(2),
+		Args:  usageArgs(cobra.ExactArgs(2)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			source := args[0]
 			newName := args[1]
