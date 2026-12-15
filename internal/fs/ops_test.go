@@ -577,3 +577,23 @@ func TestReadFile(t *testing.T) {
 		}
 	})
 }
+
+func TestReadFileRejectsSymlink(t *testing.T) {
+	root := t.TempDir()
+
+	target := filepath.Join(root, "original.txt")
+	link := filepath.Join(root, "link.txt")
+
+	if err := os.WriteFile(target, []byte("secret"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+
+	_, err := ReadFile(root, "link.txt")
+	if err == nil {
+		t.Fatal("expected symbolic link to be rejected")
+	}
+}

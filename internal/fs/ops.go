@@ -349,7 +349,19 @@ func ReadFile(root, target string) ([]byte, error) {
 		return nil, fmt.Errorf("Resolve file path: %w", err)
 	}
 
-	info, err := os.Lstat(resolvedPath)
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return nil, fmt.Errorf("Resolve root path: %w", err)
+	}
+
+	absTarget := target
+	if !filepath.IsAbs(absTarget) {
+		absTarget = filepath.Join(absRoot, absTarget)
+	}
+
+	absTarget = filepath.Clean(absTarget)
+
+	info, err := os.Lstat(absTarget)
 	if err != nil {
 		return nil, fmt.Errorf("Inspect file: %w", err)
 	}

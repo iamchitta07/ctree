@@ -65,6 +65,23 @@ type model struct {
 
 	loadingFile bool
 	savingFile  bool
+
+	renameView bool
+
+	renameSourceInput  textinput.Model
+	renameNewNameInput textinput.Model
+
+	renameStep int
+	renaming   bool
+
+	renameKind string
+
+	viewFileView      bool
+	viewFilePath      string
+	viewFilePathInput textinput.Model
+	viewFilePathView  bool
+	viewFileViewport  viewport.Model
+	loadingViewFile   bool
 }
 
 func initialModel(rootPath string) model {
@@ -113,7 +130,23 @@ func initialModel(rootPath string) model {
 	editFileContent.SetWidth(80)
 	editFileContent.SetHeight(20)
 
+	renameSourceInput := textinput.New()
+	renameSourceInput.Placeholder = "Enter source path..."
+	renameSourceInput.CharLimit = 256
+	renameSourceInput.Width = 80
+
+	renameNewNameInput := textinput.New()
+	renameNewNameInput.Placeholder = "Enter new name..."
+	renameNewNameInput.CharLimit = 256
+	renameNewNameInput.Width = 80
+
+	viewFilePathInput := textinput.New()
+	viewFilePathInput.Placeholder = "Enter file path..."
+	viewFilePathInput.CharLimit = 256
+	viewFilePathInput.Width = 50
+
 	findViewport := viewport.New(80, 20)
+	viewFileViewport := viewport.New(80, 20)
 
 	return model{
 		options: []string{
@@ -124,6 +157,9 @@ func initialModel(rootPath string) model {
 			"Delete File",
 			"Delete Directory",
 			"Edit File",
+			"View File",
+			"Rename File",
+			"Rename Directory",
 			"Exit",
 		},
 		selected:      0,
@@ -146,6 +182,12 @@ func initialModel(rootPath string) model {
 
 		editFilePathInput: editFileInput,
 		editFileContent:   editFileContent,
+
+		renameNewNameInput: renameNewNameInput,
+		renameSourceInput:  renameSourceInput,
+
+		viewFilePathInput: viewFilePathInput,
+		viewFileViewport:  viewFileViewport,
 	}
 }
 
@@ -155,6 +197,48 @@ func (m model) Init() tea.Cmd {
 
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case viewedFileLoadedMsg:
+		m.loadingViewFile = false
+
+		if msg.err != nil {
+			m.status = fmt.Sprintf("Error viewing file: %v", msg.err)
+			return m, nil
+		}
+
+		m.viewFilePath = msg.path
+		m.viewFileViewport.SetContent(msg.content)
+		m.viewFileViewport.GotoTop()
+
+		m.status = ""
+		m.viewFilePathInput.Blur()
+
+		m.viewFilePathView = false
+		m.viewFileView = true
+
+		return m, nil
+
+	case entryRenamedMsg:
+		m.renaming = false
+
+		if msg.err != nil {
+			m.status = msg.err.Error()
+			return m, nil
+		}
+
+		m.status = fmt.Sprintf(
+			"Renamed successfully: %s -> %s",
+			msg.oldPath,
+			msg.newName,
+		)
+
+		m.renameSourceInput.SetValue("")
+		m.renameNewNameInput.SetValue("")
+
+		m.renameView = false
+		m.renameStep = 0
+
+		return m, nil
+
 	case fileSavedMsg:
 		m.savingFile = false
 
@@ -264,6 +348,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		m.treeViewport.Width = width
 		m.treeViewport.Height = height
+		m.viewFileViewport.Width = width
+		m.viewFileViewport.Height = height
 
 		editorWidth := msg.Width - 4
 		editorHeight := msg.Height - 9
@@ -308,6 +394,108 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.KeyMsg:
+		if m.viewFilePathView {
+			if m.loadingViewFile {
+				return m, nil
+			}
+			switch msg.String() {
+			case "esc":
+				m.viewFilePathView = false
+				m.viewFilePathInput.Reset()
+				m.viewFilePathInput.Blur()
+				m.status = ""
+				return m, nil
+
+			case "enter":
+				path := strings.TrimSpace(m.viewFilePathInput.Value())
+
+				if path == "" {
+					m.status = "Please enter a file path."
+					return m, nil
+				}
+
+				m.loadingViewFile = true
+				m.status = "Loading file..."
+
+				return m, loadViewedFile(m.rootPath, path)
+			}
+
+			var cmd tea.Cmd
+			m.viewFilePathInput, cmd = m.viewFilePathInput.Update(msg)
+			return m, cmd
+		}
+
+		if m.renameView {
+			if m.renaming {
+				return m, nil
+			}
+
+			switch msg.String() {
+			case "esc", "q":
+				m.renameView = false
+				m.renameStep = 0
+				m.renameSourceInput.Blur()
+				m.renameNewNameInput.Blur()
+				m.status = ""
+				return m, nil
+
+			case "enter":
+				if m.renameStep == 0 {
+					source := strings.TrimSpace(m.renameSourceInput.Value())
+
+					if source == "" {
+						m.status = "Please enter a source path."
+						return m, nil
+					}
+
+					m.renameStep = 1
+					m.status = ""
+					return m, m.renameNewNameInput.Focus()
+				}
+
+				newName := strings.TrimSpace(m.renameNewNameInput.Value())
+
+				if newName == "" {
+					m.status = "Please enter a new name."
+					return m, nil
+				}
+
+				m.renaming = true
+				m.status = "Renaming entry..."
+
+				return m, renameEntry(
+					m.rootPath,
+					m.renameSourceInput.Value(),
+					newName,
+				)
+			}
+
+			var cmd tea.Cmd
+
+			if m.renameStep == 0 {
+				m.renameSourceInput, cmd = m.renameSourceInput.Update(msg)
+			} else {
+				m.renameNewNameInput, cmd = m.renameNewNameInput.Update(msg)
+			}
+
+			return m, cmd
+		}
+
+		if m.viewFileView {
+			switch msg.String() {
+			case "esc", "q":
+				m.viewFileView = false
+				m.viewFilePath = ""
+				m.viewFilePathInput.Reset()
+				m.status = ""
+				return m, nil
+			}
+
+			var cmd tea.Cmd
+			m.viewFileViewport, cmd = m.viewFileViewport.Update(msg)
+			return m, cmd
+		}
+
 		if m.editFileView {
 			if m.savingFile {
 				return m, nil
@@ -813,6 +1001,34 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.status = ""
 				return m, textinput.Blink
 
+			case "View File":
+				m.viewFilePathView = true
+				m.viewFilePathInput.SetValue("")
+				m.viewFilePathInput.Focus()
+				m.status = ""
+
+				return m, textinput.Blink
+
+			case "Rename File":
+				m.renameView = true
+				m.renameKind = "file"
+				m.renameStep = 0
+				m.renameSourceInput.SetValue("")
+				m.renameNewNameInput.SetValue("")
+				m.renameSourceInput.Focus()
+				m.status = ""
+				return m, textinput.Blink
+
+			case "Rename Directory":
+				m.renameView = true
+				m.renameKind = "directory"
+				m.renameStep = 0
+				m.renameSourceInput.SetValue("")
+				m.renameNewNameInput.SetValue("")
+				m.renameSourceInput.Focus()
+				m.status = ""
+				return m, textinput.Blink
+
 			case "Exit":
 				return m, tea.Quit
 			}
@@ -823,6 +1039,18 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m model) View() string {
+	if m.viewFileView {
+		return m.viewFile()
+	}
+
+	if m.viewFilePathView {
+		return m.viewFilePathFunc()
+	}
+
+	if m.renameView {
+		return m.viewRename()
+	}
+
 	if m.editFileView {
 		return m.viewEditFile()
 	}
