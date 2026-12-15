@@ -41,15 +41,15 @@ func TestCreateFileCommand(t *testing.T) {
 		root,
 	)
 	if err != nil {
-		t.Fatalf("command failed: %v", err)
+		t.Fatalf("Command failed: %v", err)
 	}
 
 	if output == "" {
-		t.Fatal("expected success output")
+		t.Fatal("Expected success output")
 	}
 
 	if _, err := os.Stat(filepath.Join(root, "notes.txt")); err != nil {
-		t.Fatalf("expected file to exist: %v", err)
+		t.Fatalf("Expected file to exist: %v", err)
 	}
 }
 
@@ -62,17 +62,17 @@ func TestCreateFlagsSupportNestedPathsAndContent(t *testing.T) {
 		root,
 	)
 	if err != nil {
-		t.Fatalf("create command failed: %v", err)
+		t.Fatalf("Create command failed: %v", err)
 	}
 	if output == "" {
-		t.Fatal("expected create confirmation")
+		t.Fatal("Expected create confirmation")
 	}
 	content, err := os.ReadFile(filepath.Join(root, "nested", "notes.txt"))
 	if err != nil {
-		t.Fatalf("read created file: %v", err)
+		t.Fatalf("Read created file: %v", err)
 	}
 	if string(content) != "hello" {
-		t.Fatalf("created content = %q, want hello", content)
+		t.Fatalf("Created content = %q, want hello", content)
 	}
 }
 
@@ -89,13 +89,13 @@ func TestDeleteDryRunKeepsTarget(t *testing.T) {
 		root,
 	)
 	if err != nil {
-		t.Fatalf("delete dry-run failed: %v", err)
+		t.Fatalf("Delete dry-run failed: %v", err)
 	}
 	if !strings.Contains(output, "Would delete: notes.txt") {
-		t.Fatalf("unexpected dry-run output: %q", output)
+		t.Fatalf("Unexpected dry-run output: %q", output)
 	}
 	if _, err := os.Stat(target); err != nil {
-		t.Fatalf("dry-run removed the target: %v", err)
+		t.Fatalf("Dry-run removed the target: %v", err)
 	}
 }
 
@@ -115,10 +115,10 @@ func TestDeleteDryRunRejectsNonEmptyDirectoryWithoutRecursive(t *testing.T) {
 		root,
 	)
 	if err == nil {
-		t.Fatal("expected non-empty directory dry-run to require --recursive")
+		t.Fatal("Expected non-empty directory dry-run to require --recursive")
 	}
 	if _, err := os.Stat(filepath.Join(directory, "child.txt")); err != nil {
-		t.Fatalf("dry-run changed directory contents: %v", err)
+		t.Fatalf("Dry-run changed directory contents: %v", err)
 	}
 }
 
@@ -139,11 +139,11 @@ func TestDeleteFileCommand(t *testing.T) {
 		root,
 	)
 	if err != nil {
-		t.Fatalf("command failed: %v", err)
+		t.Fatalf("Command failed: %v", err)
 	}
 
 	if _, err := os.Stat(target); !os.IsNotExist(err) {
-		t.Fatalf("expected file to be deleted, stat error = %v", err)
+		t.Fatalf("Expected file to be deleted, stat error = %v", err)
 	}
 }
 
@@ -167,11 +167,11 @@ func TestDeleteDirectoryRecursiveCommand(t *testing.T) {
 		root,
 	)
 	if err != nil {
-		t.Fatalf("command failed: %v", err)
+		t.Fatalf("Command failed: %v", err)
 	}
 
 	if _, err := os.Stat(target); !os.IsNotExist(err) {
-		t.Fatalf("expected directory to be deleted, stat error = %v", err)
+		t.Fatalf("Expected directory to be deleted, stat error = %v", err)
 	}
 }
 
@@ -192,7 +192,7 @@ func TestEditFileCommand(t *testing.T) {
 		root,
 	)
 	if err != nil {
-		t.Fatalf("command failed: %v", err)
+		t.Fatalf("Command failed: %v", err)
 	}
 
 	content, err := os.ReadFile(target)
@@ -201,7 +201,7 @@ func TestEditFileCommand(t *testing.T) {
 	}
 
 	if string(content) != "updated content" {
-		t.Fatalf("content = %q, want %q", content, "updated content")
+		t.Fatalf("Content = %q, want %q", content, "updated content")
 	}
 }
 
@@ -222,7 +222,7 @@ func TestEditFileCommandAllowsEmptyContent(t *testing.T) {
 		root,
 	)
 	if err != nil {
-		t.Fatalf("command failed: %v", err)
+		t.Fatalf("Command failed: %v", err)
 	}
 
 	content, err := os.ReadFile(target)
@@ -231,7 +231,7 @@ func TestEditFileCommandAllowsEmptyContent(t *testing.T) {
 	}
 
 	if len(content) != 0 {
-		t.Fatalf("expected empty file, got %q", content)
+		t.Fatalf("Expected empty file, got %q", content)
 	}
 }
 
@@ -255,18 +255,18 @@ func TestRenameFileCommand(t *testing.T) {
 	)
 
 	if err != nil {
-		t.Fatalf("command failed: %v", err)
+		t.Fatalf("Command failed: %v", err)
 	}
 
 	if output == "" {
-		t.Fatal("expected success output")
+		t.Fatal("Expected success output")
 	}
 
 	if _, err := os.Stat(oldPath); !os.IsNotExist(err) {
-		t.Fatal("old file should no longer exist")
+		t.Fatal("Old file should no longer exist")
 	}
 
 	if _, err := os.Stat(newPath); err != nil {
-		t.Fatalf("renamed file should exist: %v", err)
+		t.Fatalf("Renamed file should exist: %v", err)
 	}
 }
