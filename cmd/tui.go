@@ -10,7 +10,7 @@ func newTUICmd(cfg *rootConfig) *cobra.Command {
 		Use:   "tui",
 		Short: "Launch the interactive terminal interface",
 		Long:  "Launch the interactive terminal interface for browsing and managing files.",
-		Args:  cobra.NoArgs,
+		Args:  usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return tui.Run(cfg.path)
 		},
