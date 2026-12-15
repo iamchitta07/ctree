@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/iamchitta07/ctree/internal/tui"
 	"github.com/spf13/cobra"
 )
 
@@ -17,13 +18,21 @@ type rootConfig struct {
 var version = "dev"
 
 func newRootCmd() *cobra.Command {
-	config := &rootConfig{}
+	config := &rootConfig{noColor: os.Getenv("NO_COLOR") != ""}
 
 	var rootCmd = &cobra.Command{
-		Use:     "ctree",
-		Short:   "A cross-platform filesystem explorer and manager",
-		Long:    "ctree is a cross-platform CLI tool for exploring, searching, creating, deleting, viewing, and editing files and directories.",
-		Version: version,
+		Use:           "ctree",
+		Short:         "A cross-platform filesystem explorer and manager",
+		Long:          "ctree is a cross-platform CLI tool for exploring, searching, creating, deleting, viewing, and editing files and directories.",
+		Version:       version,
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if isTerminal(cmd.InOrStdin()) && isTerminal(cmd.OutOrStdout()) {
+				return tui.Run(config.path)
+			}
+			return cmd.Help()
+		},
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 			absPath, err := filepath.Abs(config.path)
 			if err != nil {
@@ -43,6 +52,9 @@ func newRootCmd() *cobra.Command {
 			return nil
 		},
 	}
+	rootCmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
+		return fmt.Errorf("%w: %v", errUsage, err)
+	})
 
 	rootCmd.PersistentFlags().StringVarP(
 		&config.path,
@@ -63,19 +75,29 @@ func newRootCmd() *cobra.Command {
 	rootCmd.PersistentFlags().BoolVar(
 		&config.noColor,
 		"no-color",
-		false,
+		config.noColor,
 		"Disable ANSI color output",
 	)
 
 	rootCmd.AddCommand(newTreeCmd(config))
-	rootCmd.AddCommand(newFindCmd(config)) // TODO
+	rootCmd.AddCommand(newFindCmd(config))
 	rootCmd.AddCommand(newCreateCmd(config))
 	rootCmd.AddCommand(newDeleteCmd(config))
 	rootCmd.AddCommand(newEditCmd(config))
 	rootCmd.AddCommand(newRenameCmd(config))
 	rootCmd.AddCommand(newTUICmd(config))
+	rootCmd.AddCommand(newViewCmd(config))
 
 	return rootCmd
+}
+
+func isTerminal(value any) bool {
+	file, ok := value.(*os.File)
+	if !ok {
+		return false
+	}
+	info, err := file.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
 
 func Execute() error {
