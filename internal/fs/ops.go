@@ -1,283 +1,408 @@
 package fs
 
 import (
+	"bufio"
+	"bytes"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"unicode/utf8"
 )
 
-func resolveOperationPath(root, target string) (string, error) {
-	if target == "" {
-		return "", fmt.Errorf("Target path cannot be empty")
-	}
-
+func openOperationRoot(root, target string) (*os.Root, string, error) {
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
-		return "", fmt.Errorf("Resolve root path: %w", err)
+		return nil, "", fmt.Errorf("resolve root path: %w", err)
 	}
-
-	rootInfo, err := os.Stat(absRoot)
-	if err != nil {
-		return "", fmt.Errorf("Access root directory: %w", err)
-	}
-
-	if !rootInfo.IsDir() {
-		return "", fmt.Errorf("Root path is not a directory: %s", absRoot)
-	}
-
-	// Resolves symbolic links in a given file path and returns the actual path they point to
-	realRoot, err := filepath.EvalSymlinks(absRoot)
-	if err != nil {
-		return "", fmt.Errorf("Resolve root symlinks: %w", err)
-	}
-
-	var absTarget string
-
-	if filepath.IsAbs(target) {
-		absTarget = filepath.Clean(target)
-	} else {
+	absTarget := target
+	if !filepath.IsAbs(absTarget) {
 		absTarget = filepath.Join(absRoot, target)
 	}
-
+	absTarget = filepath.Clean(absTarget)
 	relative, err := filepath.Rel(absRoot, absTarget)
 	if err != nil {
-		return "", fmt.Errorf("Resolve relative target path: %w", err)
+		return nil, "", fmt.Errorf("resolve target path: %w", err)
 	}
-
 	if isOutsideRoot(relative) {
-		return "", fmt.Errorf("Target path is outside the project root")
+		return nil, "", fmt.Errorf("target path is outside the project root")
 	}
-
 	if relative == "." {
-		return "", fmt.Errorf("Operation on project root is not allowed")
+		return nil, "", fmt.Errorf("operation on project root is not allowed")
 	}
-
-	realTarget, err := resolveExistingPath(absTarget)
+	rootHandle, err := os.OpenRoot(absRoot)
 	if err != nil {
-		return "", fmt.Errorf("Resolve target symlinks: %w", err)
+		return nil, "", fmt.Errorf("open project root %q: %w", absRoot, err)
 	}
+	return rootHandle, relative, nil
+}
 
-	realRelative, err := filepath.Rel(realRoot, realTarget)
+func createTempFile(root *os.Root, target string, mode os.FileMode) (string, *os.File, error) {
+	for range 10 {
+		var suffix [8]byte
+		if _, err := rand.Read(suffix[:]); err != nil {
+			return "", nil, fmt.Errorf("generate temporary filename: %w", err)
+		}
+		name := "." + filepath.Base(target) + ".ctree-" + hex.EncodeToString(suffix[:])
+		tempPath := filepath.Join(filepath.Dir(target), name)
+		file, err := root.OpenFile(tempPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+		if err == nil {
+			return tempPath, file, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return "", nil, fmt.Errorf("create temporary file: %w", err)
+		}
+	}
+	return "", nil, fmt.Errorf("create temporary file: too many name collisions")
+}
+
+func isBinaryFile(file *os.File) (bool, error) {
+	sample, err := io.ReadAll(io.LimitReader(file, 512))
 	if err != nil {
-		return "", fmt.Errorf("Check resolved target path: %w", err)
+		return false, err
+	}
+	if IsBinary(sample) {
+		return true, nil
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return false, err
+	}
+	reader := bufio.NewReader(file)
+	for {
+		r, size, err := reader.ReadRune()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return false, err
+		}
+		if r == 0 || r == utf8.RuneError && size == 1 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func renameWithinRoot(root *os.Root, rootPath, oldPath, newPath string) error {
+	if err := root.Rename(oldPath, newPath); err == nil || runtime.GOOS != "windows" {
+		return err
 	}
 
-	if isOutsideRoot(realRelative) {
-		return "", fmt.Errorf("Target resolves outside the project root")
+	// Some Windows filesystems do not support the handle-relative rename used by
+	// os.Root. The relative paths have already been checked and remain rooted.
+	absRoot, err := filepath.Abs(rootPath)
+	if err != nil {
+		return fmt.Errorf("resolve root for rename fallback: %w", err)
 	}
-
-	if realRelative == "." {
-		return "", fmt.Errorf("Operation on project root is not allowed")
-	}
-
-	return realTarget, nil
+	return os.Rename(filepath.Join(absRoot, oldPath), filepath.Join(absRoot, newPath))
 }
 
 func isOutsideRoot(relative string) bool {
 	return relative == ".." || filepath.IsAbs(relative) || strings.HasPrefix(relative, ".."+string(filepath.Separator))
 }
 
-func resolveExistingPath(target string) (string, error) {
-	current := target
-
-	var remaining []string
-
-	for {
-		resolved, err := filepath.EvalSymlinks(current)
-
-		if err == nil {
-			for i := len(remaining) - 1; i >= 0; i-- {
-				resolved = filepath.Join(resolved, remaining[i])
-			}
-
-			return filepath.Clean(resolved), nil
-		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return "", err
-		}
-
-		info, lstatErr := os.Lstat(current)
-
-		if lstatErr == nil && info.Mode()&os.ModeSymlink != 0 {
-			return "", fmt.Errorf("Cannot resolve dangling symbolic link %q: %w", current, err)
-		}
-
-		if lstatErr != nil && !errors.Is(lstatErr, os.ErrNotExist) {
-			return "", lstatErr
-		}
-
-		parent := filepath.Dir(current)
-
-		if parent == current {
-			return "", err
-		}
-
-		remaining = append(remaining, filepath.Base(current))
-		current = parent
-	}
+func CreateFile(root, target string) error {
+	return CreateFileWithOptions(root, target, false, false, "")
 }
 
-func CreateFile(root, target string) error {
-	absTarget, err := resolveOperationPath(root, target)
+func CreateFileWithOptions(root, target string, force, createParents bool, content string) error {
+	rootHandle, relative, err := openOperationRoot(root, target)
 	if err != nil {
 		return fmt.Errorf("Resolve file path: %w", err)
 	}
-
-	file, err := os.OpenFile(absTarget, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
-	if err != nil {
-		return fmt.Errorf("Create file %q: %w", absTarget, err)
+	defer rootHandle.Close()
+	if createParents {
+		if err := rootHandle.MkdirAll(filepath.Dir(relative), 0755); err != nil {
+			return fmt.Errorf("Create parent directories for %q: %w", target, err)
+		}
+	}
+	if force {
+		info, err := rootHandle.Lstat(relative)
+		if err == nil && info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to overwrite symbolic link %q", target)
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("inspect existing target %q: %w", target, err)
+		}
 	}
 
+	flags := os.O_WRONLY | os.O_CREATE | os.O_EXCL
+	if force {
+		flags = os.O_WRONLY | os.O_CREATE | os.O_TRUNC
+	}
+	file, err := rootHandle.OpenFile(relative, flags, 0644)
+	if err != nil {
+		return fmt.Errorf("Create file %q: %w", target, err)
+	}
+	if content != "" {
+		if _, err := file.WriteString(content); err != nil {
+			_ = file.Close()
+			return fmt.Errorf("Write initial content to %q: %w", target, err)
+		}
+	}
 	if err := file.Close(); err != nil {
-		return fmt.Errorf("Close create file %q: %w", absTarget, err)
+		return fmt.Errorf("Close create file %q: %w", target, err)
 	}
 
 	return nil
+}
+
+func EnsureFile(root, target string) error {
+	if _, _, err := OpenRegularFile(root, target); err == nil {
+		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := CreateFileWithOptions(root, target, false, true, ""); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	_, _, err := OpenRegularFile(root, target)
+	return err
 }
 
 func CreateDir(root, target string) error {
-	absTarget, err := resolveOperationPath(root, target)
+	rootHandle, relative, err := openOperationRoot(root, target)
 	if err != nil {
 		return fmt.Errorf("Resolve directory path: %w", err)
 	}
+	defer rootHandle.Close()
 
-	if err := os.Mkdir(absTarget, 0755); err != nil {
-		return fmt.Errorf("Create directory %q: %w", absTarget, err)
+	if err := rootHandle.Mkdir(relative, 0755); err != nil {
+		return fmt.Errorf("Create directory %q: %w", target, err)
 	}
 	return nil
 }
 
-func DeleteFile(root, target string) error {
-	absRoot, err := filepath.Abs(root)
-
+func CreateDirAll(root, target string) error {
+	rootHandle, relative, err := openOperationRoot(root, target)
 	if err != nil {
-		return fmt.Errorf("Resolve root path: %w", err)
+		return fmt.Errorf("Resolve directory path: %w", err)
 	}
-
-	absTarget := target
-
-	if !filepath.IsAbs(absTarget) {
-		absTarget = filepath.Join(absRoot, absTarget)
+	defer rootHandle.Close()
+	if info, err := rootHandle.Lstat(relative); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to use symbolic link as directory %q", target)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("target exists and is not a directory: %s", target)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("inspect directory target %q: %w", target, err)
 	}
+	if err := rootHandle.MkdirAll(relative, 0755); err != nil {
+		return fmt.Errorf("Create directories %q: %w", target, err)
+	}
+	return nil
+}
 
-	absTarget = filepath.Clean(absTarget)
-
-	info, err := os.Lstat(absTarget)
+func InspectDeleteTarget(root, target string) (bool, error) {
+	rootHandle, relative, err := openOperationRoot(root, target)
 	if err != nil {
-		return fmt.Errorf("Inspect file %q: %w", absTarget, err)
+		return false, fmt.Errorf("Resolve delete path: %w", err)
 	}
-
+	defer rootHandle.Close()
+	info, err := rootHandle.Lstat(relative)
+	if err != nil {
+		return false, fmt.Errorf("Inspect delete target %q: %w", target, err)
+	}
 	if info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("Refusing to delete symbolic link %q", absTarget)
+		return false, fmt.Errorf("refusing to delete symbolic link %q", target)
 	}
-
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("Target is not a directory, not a file: %s", absTarget)
+	if !info.IsDir() && !info.Mode().IsRegular() {
+		return false, fmt.Errorf("delete target is not a regular file or directory: %s", target)
 	}
+	return info.IsDir(), nil
+}
 
-	resolved, err := resolveOperationPath(root, target)
+func DirectoryIsEmpty(root, target string) (bool, error) {
+	rootHandle, relative, err := openOperationRoot(root, target)
+	if err != nil {
+		return false, fmt.Errorf("resolve directory path: %w", err)
+	}
+	defer rootHandle.Close()
+	info, err := rootHandle.Lstat(relative)
+	if err != nil {
+		return false, fmt.Errorf("inspect directory %q: %w", target, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return false, fmt.Errorf("target is not a regular non-symlink directory: %s", target)
+	}
+	directory, err := rootHandle.Open(relative)
+	if err != nil {
+		return false, fmt.Errorf("open directory %q: %w", target, err)
+	}
+	defer directory.Close()
+	entries, err := directory.ReadDir(1)
+	if len(entries) > 0 {
+		return false, nil
+	}
+	if err == io.EOF {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read directory %q: %w", target, err)
+	}
+	return len(entries) == 0, nil
+}
+
+func DeleteFile(root, target string) error {
+	rootHandle, relative, err := openOperationRoot(root, target)
 	if err != nil {
 		return fmt.Errorf("Resolve file path: %w", err)
 	}
+	defer rootHandle.Close()
+	info, err := rootHandle.Lstat(relative)
+	if err != nil {
+		return fmt.Errorf("Inspect file %q: %w", target, err)
+	}
 
-	if err := os.Remove(resolved); err != nil {
-		return fmt.Errorf("Delete file %q: %w", resolved, err)
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("Target is not a regular file: %s", target)
+	}
+
+	if err := rootHandle.Remove(relative); err != nil {
+		return fmt.Errorf("Delete file %q: %w", target, err)
 	}
 
 	return nil
 }
 
 func DeleteDir(root, target string, recursive bool) error {
-	absRoot, err := filepath.Abs(root)
-
-	if err != nil {
-		return fmt.Errorf("Resolve root path: %w", err)
-	}
-
-	absTarget := target
-	if !filepath.IsAbs(absTarget) {
-		absTarget = filepath.Join(absRoot, absTarget)
-	}
-
-	absTarget = filepath.Clean(absTarget)
-
-	info, err := os.Lstat(absTarget)
-	if err != nil {
-		return fmt.Errorf("Inspect directory %q: %w", absTarget, err)
-	}
-
-	if info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("Refusing to delete symbolic link %q", absTarget)
-	}
-
-	if !info.IsDir() {
-		return fmt.Errorf("Target is not a drectory: %s", absTarget)
-	}
-
-	resolved, err := resolveOperationPath(root, target)
+	rootHandle, relative, err := openOperationRoot(root, target)
 	if err != nil {
 		return fmt.Errorf("Resolve directory path: %w", err)
 	}
+	defer rootHandle.Close()
+	info, err := rootHandle.Lstat(relative)
+	if err != nil {
+		return fmt.Errorf("Inspect directory %q: %w", target, err)
+	}
+
+	if !info.IsDir() {
+		return fmt.Errorf("Target is not a directory: %s", target)
+	}
 
 	if recursive {
-		err = os.RemoveAll(resolved)
+		err = rootHandle.RemoveAll(relative)
 	} else {
-		err = os.Remove(resolved)
+		err = rootHandle.Remove(relative)
 	}
 
 	if err != nil {
-		return fmt.Errorf("Delete directory %q: %w", resolved, err)
+		return fmt.Errorf("Delete directory %q: %w", target, err)
 	}
 
 	return nil
 }
 
 func EditFile(root, target, content string) error {
-	absRoot, err := filepath.Abs(root)
-
-	if err != nil {
-		return fmt.Errorf("Resolve root path: %w", err)
-	}
-
-	absTarget := target
-	if !filepath.IsAbs(absTarget) {
-		absTarget = filepath.Join(absRoot, absTarget)
-	}
-	absTarget = filepath.Clean(absTarget)
-
-	info, err := os.Lstat(absTarget)
-	if err != nil {
-		return fmt.Errorf("Inspect file %q: %w", absTarget, err)
-	}
-
-	if info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("Refusing to edit symbolic link %q", absTarget)
-	}
-
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("Target is not a regular file: %s", absTarget)
-	}
-
-	resolved, err := resolveOperationPath(root, target)
+	rootHandle, relative, err := openOperationRoot(root, target)
 	if err != nil {
 		return fmt.Errorf("Resolve file path: %w", err)
 	}
-
-	file, err := os.OpenFile(resolved, os.O_WRONLY|os.O_TRUNC, 0)
+	defer rootHandle.Close()
+	info, err := rootHandle.Lstat(relative)
 	if err != nil {
-		return fmt.Errorf("Open file %q for editing %w", resolved, err)
+		return fmt.Errorf("Inspect file %q: %w", target, err)
 	}
 
-	_, writeErr := file.Write([]byte(content))
-	closeErr := file.Close()
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("Refusing to edit symbolic link %q", target)
+	}
 
-	if writeErr != nil {
-		return fmt.Errorf("Write file %q: %w", resolved, writeErr)
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("Target is not a regular file: %s", target)
+	}
+	probe, err := rootHandle.Open(relative)
+	if err != nil {
+		return fmt.Errorf("Open file %q for binary check: %w", target, err)
+	}
+	binary, readErr := isBinaryFile(probe)
+	closeErr := probe.Close()
+	if readErr != nil {
+		return fmt.Errorf("Read file %q for binary check: %w", target, readErr)
 	}
 	if closeErr != nil {
-		return fmt.Errorf("Close file %q: %w", resolved, closeErr)
+		return fmt.Errorf("Close file %q after binary check: %w", target, closeErr)
+	}
+	if binary {
+		return fmt.Errorf("refusing to edit binary file %q", target)
+	}
+
+	tempPath, file, err := createTempFile(rootHandle, relative, info.Mode().Perm())
+	if err != nil {
+		return fmt.Errorf("Prepare file save %q: %w", target, err)
+	}
+	cleanup := func() { _ = rootHandle.Remove(tempPath) }
+	if _, err := file.WriteString(content); err != nil {
+		_ = file.Close()
+		cleanup()
+		return fmt.Errorf("Write file %q: %w", target, err)
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		cleanup()
+		return fmt.Errorf("Sync file %q: %w", target, err)
+	}
+	if err := file.Close(); err != nil {
+		cleanup()
+		return fmt.Errorf("Close file %q: %w", target, err)
+	}
+	if err := renameWithinRoot(rootHandle, root, tempPath, relative); err != nil {
+		cleanup()
+		return fmt.Errorf("Replace file %q: %w", target, err)
+	}
+	return nil
+}
+
+func EditFileInPlace(root, target, content string) error {
+	rootHandle, relative, err := openOperationRoot(root, target)
+	if err != nil {
+		return fmt.Errorf("resolve file path: %w", err)
+	}
+	defer rootHandle.Close()
+	info, err := rootHandle.Lstat(relative)
+	if err != nil {
+		return fmt.Errorf("inspect file %q: %w", target, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return fmt.Errorf("target is not a regular non-symlink file: %s", target)
+	}
+	probe, err := rootHandle.Open(relative)
+	if err != nil {
+		return fmt.Errorf("open file %q for binary check: %w", target, err)
+	}
+	binary, readErr := isBinaryFile(probe)
+	closeErr := probe.Close()
+	if readErr != nil {
+		return fmt.Errorf("read file %q for binary check: %w", target, readErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close file %q after binary check: %w", target, closeErr)
+	}
+	if binary {
+		return fmt.Errorf("refusing to edit binary file %q", target)
+	}
+	file, err := rootHandle.OpenFile(relative, os.O_WRONLY|os.O_TRUNC, 0)
+	if err != nil {
+		return fmt.Errorf("open file %q for editing: %w", target, err)
+	}
+	if _, err := file.WriteString(content); err != nil {
+		_ = file.Close()
+		return fmt.Errorf("write file %q: %w", target, err)
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		return fmt.Errorf("sync file %q: %w", target, err)
+	}
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("close file %q: %w", target, err)
 	}
 	return nil
 }
@@ -291,18 +416,12 @@ func RenameEntry(root, source, newName string) error {
 		return fmt.Errorf("New name must be a single file or directory name")
 	}
 
-	absRoot, err := filepath.Abs(root)
+	rootHandle, relativeSource, err := openOperationRoot(root, source)
 	if err != nil {
-		return fmt.Errorf("Resolve root path: %w", err)
+		return fmt.Errorf("Resolve source path: %w", err)
 	}
-
-	lexicalSource := source
-	if !filepath.IsAbs(lexicalSource) {
-		lexicalSource = filepath.Join(absRoot, lexicalSource)
-	}
-	lexicalSource = filepath.Clean(lexicalSource)
-
-	info, err := os.Lstat(lexicalSource)
+	defer rootHandle.Close()
+	info, err := rootHandle.Lstat(relativeSource)
 	if err != nil {
 		return fmt.Errorf("Inspect source %q: %w", source, err)
 	}
@@ -315,69 +434,111 @@ func RenameEntry(root, source, newName string) error {
 		return fmt.Errorf("Source is not a regular file or directory: %s", source)
 	}
 
-	resolvedSource, err := resolveOperationPath(root, source)
-	if err != nil {
-		return fmt.Errorf("Resolve source path: %w", err)
+	relativeDestination := filepath.Join(filepath.Dir(relativeSource), newName)
+	if relativeDestination == "." || isOutsideRoot(relativeDestination) {
+		return fmt.Errorf("destination path is outside the project root")
 	}
-
-	destination := filepath.Join(filepath.Dir(resolvedSource), newName)
-
-	resolvedDestination, err := resolveOperationPath(root, destination)
-	if err != nil {
-		return fmt.Errorf("Resolve destination path: %w", err)
-	}
-
-	_, err = os.Lstat(resolvedDestination)
+	_, err = rootHandle.Lstat(relativeDestination)
 	if err == nil {
 		return fmt.Errorf("Destination already exists: %s", newName)
 	}
-
 	if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("Inspect destination %q: %w", newName, err)
 	}
-
-	if err := os.Rename(resolvedSource, resolvedDestination); err != nil {
+	if err := renameWithinRoot(rootHandle, root, relativeSource, relativeDestination); err != nil {
 		return fmt.Errorf("Rename %q to %q: %w", source, newName, err)
 	}
-
 	return nil
 }
 
 func ReadFile(root, target string) ([]byte, error) {
-	resolvedPath, err := resolveOperationPath(root, target)
+	file, _, err := OpenRegularFile(root, target)
 	if err != nil {
-		return nil, fmt.Errorf("Resolve file path: %w", err)
+		return nil, err
 	}
-
-	absRoot, err := filepath.Abs(root)
-	if err != nil {
-		return nil, fmt.Errorf("Resolve root path: %w", err)
-	}
-
-	absTarget := target
-	if !filepath.IsAbs(absTarget) {
-		absTarget = filepath.Join(absRoot, absTarget)
-	}
-
-	absTarget = filepath.Clean(absTarget)
-
-	info, err := os.Lstat(absTarget)
-	if err != nil {
-		return nil, fmt.Errorf("Inspect file: %w", err)
-	}
-
-	if info.Mode()&os.ModeSymlink != 0 {
-		return nil, fmt.Errorf("Symbolic links are not allowed: %s", target)
-	}
-
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("Not a regular file: %s", target)
-	}
-
-	content, err := os.ReadFile(resolvedPath)
+	defer file.Close()
+	content, err := io.ReadAll(file)
 	if err != nil {
 		return nil, fmt.Errorf("Read file: %w", err)
 	}
-
 	return content, nil
+}
+
+func IsBinary(content []byte) bool {
+	if bytes.IndexByte(content, 0) >= 0 || !utf8.Valid(content) {
+		return true
+	}
+	return !strings.HasPrefix(http.DetectContentType(content), "text/")
+}
+
+type FileContentInfo struct {
+	Size     int64
+	MIMEType string
+	Binary   bool
+}
+
+func ReadTextFile(root, target string, maxBytes int64) ([]byte, FileContentInfo, error) {
+	if maxBytes <= 0 {
+		return nil, FileContentInfo{}, fmt.Errorf("maximum file size must be positive")
+	}
+	file, info, err := OpenRegularFile(root, target)
+	if err != nil {
+		return nil, FileContentInfo{}, err
+	}
+	defer file.Close()
+	sample, err := io.ReadAll(io.LimitReader(file, 512))
+	if err != nil {
+		return nil, FileContentInfo{}, fmt.Errorf("inspect file content: %w", err)
+	}
+	metadata := FileContentInfo{Size: info.Size(), MIMEType: http.DetectContentType(sample), Binary: IsBinary(sample)}
+	if metadata.Binary {
+		return nil, metadata, fmt.Errorf("refusing to read binary file (%s)", metadata.MIMEType)
+	}
+	if metadata.Size > maxBytes {
+		return nil, metadata, fmt.Errorf("file size %d exceeds the %d-byte limit", metadata.Size, maxBytes)
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return nil, metadata, fmt.Errorf("rewind file: %w", err)
+	}
+	content, err := io.ReadAll(io.LimitReader(file, maxBytes+1))
+	if err != nil {
+		return nil, metadata, fmt.Errorf("read file: %w", err)
+	}
+	if int64(len(content)) > maxBytes {
+		return nil, metadata, fmt.Errorf("file grew beyond the %d-byte limit while reading", maxBytes)
+	}
+	if IsBinary(content) {
+		metadata.Binary = true
+		return nil, metadata, fmt.Errorf("refusing to read binary file (%s)", metadata.MIMEType)
+	}
+	return content, metadata, nil
+}
+
+func OpenRegularFile(root, target string) (*os.File, os.FileInfo, error) {
+	rootHandle, relative, err := openOperationRoot(root, target)
+	if err != nil {
+		return nil, nil, fmt.Errorf("resolve file path: %w", err)
+	}
+	defer rootHandle.Close()
+	info, err := rootHandle.Lstat(relative)
+	if err != nil {
+		return nil, nil, fmt.Errorf("inspect file %q: %w", target, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return nil, nil, fmt.Errorf("target is not a regular non-symlink file: %s", target)
+	}
+	file, err := rootHandle.Open(relative)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open file %q: %w", target, err)
+	}
+	openedInfo, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return nil, nil, fmt.Errorf("inspect opened file %q: %w", target, err)
+	}
+	if !openedInfo.Mode().IsRegular() {
+		_ = file.Close()
+		return nil, nil, fmt.Errorf("target is not a regular file: %s", target)
+	}
+	return file, openedInfo, nil
 }

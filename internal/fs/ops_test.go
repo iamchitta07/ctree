@@ -1,154 +1,59 @@
 package fs
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 )
 
-func TestResolveOperationPath(t *testing.T) {
-	root := t.TempDir()
-
-	tests := []struct {
-		name      string
-		target    string
-		wantError bool
-	}{
-		{
-			name:   "relative file path",
-			target: filepath.Join("src", "main.go"),
-		},
-		{
-			name:   "relative directory path",
-			target: "src",
-		},
-		{
-			name:   "absolute path inside root",
-			target: filepath.Join(root, "main.go"),
-		},
-		{
-			name:      "empty target",
-			target:    "",
-			wantError: true,
-		},
-		{
-			name:      "parent directory traversal",
-			target:    filepath.Join("..", "outside.txt"),
-			wantError: true,
-		},
-		{
-			name:      "project root itself",
-			target:    ".",
-			wantError: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := resolveOperationPath(root, tt.target)
-
-			if tt.wantError {
-				if err == nil {
-					t.Fatal("expected an error, got nil")
-				}
-				return
-			}
-
-			if err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
-
-			expected := tt.target
-
-			if !filepath.IsAbs(expected) {
-				expected = filepath.Join(root, expected)
-			}
-
-			expected = filepath.Clean(expected)
-
-			if got != expected {
-				t.Errorf("expected %q, got %q", expected, got)
-			}
-		})
-	}
-}
-
-func TestResolveOperationPathInvalidRoot(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "not-a-directory")
-
-	if err := os.WriteFile(file, []byte("test"), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	_, err := resolveOperationPath(file, "target.txt")
-
-	if err == nil {
-		t.Fatal("expected an error for a root that is not a directory")
-	}
-}
-
-func TestResolveOperationPathRejectsSymlinkEscape(t *testing.T) {
+func TestOperationsRejectTraversal(t *testing.T) {
 	root := t.TempDir()
 	outside := t.TempDir()
-
-	link := filepath.Join(root, "external")
-
-	err := os.Symlink(outside, link)
+	target := filepath.Join(outside, "outside.txt")
+	if err := os.WriteFile(target, []byte("safe"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	traversal := filepath.Join("..", filepath.Base(outside), "outside.txt")
+	if err := CreateFile(root, traversal); err == nil {
+		t.Fatal("CreateFile allowed traversal")
+	}
+	if err := EditFile(root, traversal, "unsafe"); err == nil {
+		t.Fatal("EditFile allowed traversal")
+	}
+	if err := DeleteFile(root, traversal); err == nil {
+		t.Fatal("DeleteFile allowed traversal")
+	}
+	if err := RenameEntry(root, traversal, "renamed.txt"); err == nil {
+		t.Fatal("RenameEntry allowed traversal")
+	}
+	if _, err := ReadFile(root, traversal); err == nil {
+		t.Fatal("ReadFile allowed traversal")
+	}
+	content, err := os.ReadFile(target)
 	if err != nil {
-		t.Skipf("symlink creation unavailable: %v", err)
+		t.Fatal(err)
 	}
-
-	tests := []struct {
-		name   string
-		target string
-	}{
-		{
-			name:   "existing symlink",
-			target: link,
-		},
-		{
-			name:   "new file through symlink",
-			target: filepath.Join("external", "secret.txt"),
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			_, err := resolveOperationPath(root, tt.target)
-
-			if err == nil {
-				t.Fatal("expected symlink escape to be rejected")
-			}
-		})
+	if string(content) != "safe" {
+		t.Fatalf("outside file changed to %q", content)
 	}
 }
 
-func TestResolveOperationPathAllowsInternalSymlink(t *testing.T) {
+func TestCreateFileAllowsInternalSymlink(t *testing.T) {
 	root := t.TempDir()
-
 	internal := filepath.Join(root, "internal")
 	if err := os.Mkdir(internal, 0755); err != nil {
 		t.Fatal(err)
 	}
-
-	link := filepath.Join(root, "shortcut")
-
-	if err := os.Symlink(internal, link); err != nil {
+	if err := os.Symlink(internal, filepath.Join(root, "shortcut")); err != nil {
 		t.Skipf("symlink creation unavailable: %v", err)
 	}
-
-	target := filepath.Join("shortcut", "main.go")
-
-	got, err := resolveOperationPath(root, target)
-	if err != nil {
-		t.Fatalf("expected internal symlink to be allowed: %v", err)
+	if err := CreateFile(root, filepath.Join("shortcut", "main.go")); err != nil {
+		t.Fatalf("CreateFile through an internal symlink failed: %v", err)
 	}
-
-	expected := filepath.Join(internal, "main.go")
-
-	if got != expected {
-		t.Errorf("expected %q, got %q", expected, got)
+	if _, err := os.Stat(filepath.Join(internal, "main.go")); err != nil {
+		t.Fatalf("expected created file under the in-root symlink target: %v", err)
 	}
 }
 
@@ -396,6 +301,25 @@ func TestEditFile(t *testing.T) {
 	}
 }
 
+func TestEditFileRejectsBinaryData(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "image.bin")
+	original := []byte{0x89, 'P', 'N', 'G', 0x00, 0x01}
+	if err := os.WriteFile(target, original, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := EditFile(root, "image.bin", "text"); err == nil {
+		t.Fatal("EditFile accepted binary content")
+	}
+	content, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(content, original) {
+		t.Fatalf("binary file changed: %v", content)
+	}
+}
+
 func TestEditFileRejectsMissingFile(t *testing.T) {
 	root := t.TempDir()
 
@@ -595,5 +519,81 @@ func TestReadFileRejectsSymlink(t *testing.T) {
 	_, err := ReadFile(root, "link.txt")
 	if err == nil {
 		t.Fatal("expected symbolic link to be rejected")
+	}
+}
+
+func TestCreateOptions(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join("nested", "notes.txt")
+	if err := CreateFileWithOptions(root, path, false, true, "initial"); err != nil {
+		t.Fatalf("CreateFileWithOptions() error = %v", err)
+	}
+	content, err := os.ReadFile(filepath.Join(root, path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(content) != "initial" {
+		t.Fatalf("content = %q, want initial", content)
+	}
+	if err := CreateFileWithOptions(root, path, false, true, "ignored"); err == nil {
+		t.Fatal("expected existing destination to be rejected without force")
+	}
+	if err := CreateFileWithOptions(root, path, true, true, "replaced"); err != nil {
+		t.Fatalf("force overwrite failed: %v", err)
+	}
+	content, err = os.ReadFile(filepath.Join(root, path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(content) != "replaced" {
+		t.Fatalf("overwritten content = %q, want replaced", content)
+	}
+	if err := CreateFileWithOptions(root, filepath.Join("missing", "file"), false, false, ""); err == nil {
+		t.Fatal("expected missing parent to fail when parent creation is disabled")
+	}
+}
+
+func TestCreateDirAll(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join("nested", "deeper")
+	if err := CreateDirAll(root, path); err != nil {
+		t.Fatalf("CreateDirAll() error = %v", err)
+	}
+	info, err := os.Stat(filepath.Join(root, path))
+	if err != nil || !info.IsDir() {
+		t.Fatalf("expected directory to exist, info=%v err=%v", info, err)
+	}
+}
+
+func TestOperationsRejectSymlinkedParentEscape(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	target := filepath.Join(outside, "victim.txt")
+	if err := os.WriteFile(target, []byte("safe"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "outside")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+	linkedTarget := filepath.Join("outside", "victim.txt")
+	if err := EditFile(root, linkedTarget, "changed"); err == nil {
+		t.Fatal("EditFile followed a symlinked parent outside the root")
+	}
+	if _, err := ReadFile(root, linkedTarget); err == nil {
+		t.Fatal("ReadFile followed a symlinked parent outside the root")
+	}
+	if err := DeleteFile(root, linkedTarget); err == nil {
+		t.Fatal("DeleteFile followed a symlinked parent outside the root")
+	}
+	if err := RenameEntry(root, linkedTarget, "renamed.txt"); err == nil {
+		t.Fatal("RenameEntry followed a symlinked parent outside the root")
+	}
+	content, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(content) != "safe" {
+		t.Fatalf("outside target changed to %q", content)
 	}
 }
