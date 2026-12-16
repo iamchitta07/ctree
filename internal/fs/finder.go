@@ -2,9 +2,8 @@ package fs
 
 import (
 	"fmt"
-	stdfs "io/fs"
-	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -13,6 +12,12 @@ type FindOptions struct {
 	Pattern       string
 	IncludeHidden bool
 	Excludes      []string
+	Depth         int
+	DepthSet      bool
+	Type          string
+	Regex         bool
+	IgnoreCase    bool
+	IgnoreCaseSet bool
 }
 
 type FindResult struct {
@@ -23,89 +28,111 @@ type FindResult struct {
 }
 
 func Find(opts FindOptions) ([]FindResult, error) {
+	if opts.DepthSet && opts.Depth < -1 {
+		return nil, fmt.Errorf("search depth must be -1 or greater, got %d", opts.Depth)
+	}
+	depth := opts.Depth
+	if !opts.DepthSet {
+		depth = -1
+	}
+	tree, err := BuildTree(TreeOptions{
+		Root:          opts.Root,
+		Depth:         depth,
+		IncludeHidden: opts.IncludeHidden,
+		Excludes:      opts.Excludes,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("build search tree: %w", err)
+	}
+	return FindInTreeOptions(tree, opts)
+}
+
+func FindInTree(tree *Tree, pattern string) ([]FindResult, error) {
+	return FindInTreeOptions(tree, FindOptions{Pattern: pattern})
+}
+
+func FindInTreeOptions(tree *Tree, opts FindOptions) ([]FindResult, error) {
+	if tree == nil || tree.Root == nil {
+		return nil, fmt.Errorf("tree is nil or has no root")
+	}
+
 	if opts.Pattern == "" {
 		return nil, fmt.Errorf("search pattern cannot be empty")
 	}
 
-	pattern := strings.ToLower(opts.Pattern)
-
-	if _, err := filepath.Match(pattern, ""); err != nil {
-		return nil, fmt.Errorf("invalid search pattern %q: %w", opts.Pattern, err)
+	if opts.Type == "" {
+		opts.Type = "all"
 	}
-
-	if err := validateExcludePatterns(opts.Excludes); err != nil {
+	if opts.Type != "all" && opts.Type != "file" && opts.Type != "dir" {
+		return nil, fmt.Errorf("invalid search type %q: want all, file, or dir", opts.Type)
+	}
+	ignoreCase := true
+	if opts.IgnoreCaseSet {
+		ignoreCase = opts.IgnoreCase
+	}
+	matcher, err := newNameMatcher(opts.Pattern, opts.Regex, ignoreCase)
+	if err != nil {
 		return nil, err
-	}
-
-	root, err := filepath.Abs(opts.Root)
-	if err != nil {
-		return nil, fmt.Errorf("resolve search root: %w", err)
-	}
-
-	info, err := os.Stat(root)
-	if err != nil {
-		return nil, fmt.Errorf("access search root %q: %w", root, err)
-	}
-
-	if !info.IsDir() {
-		return nil, fmt.Errorf("search root %q is not a directory", root)
 	}
 
 	var results []FindResult
 
-	err = filepath.WalkDir(root, func(path string, entry stdfs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return fmt.Errorf("walk %q: %w", path, walkErr)
-		}
-
-		if path == root {
+	err = tree.Walk(func(node *Node) error {
+		if node == nil || node == tree.Root {
 			return nil
 		}
-
-		if !opts.IncludeHidden {
-			hidden, err := isHidden(path)
-			if err != nil {
-				return fmt.Errorf("check hidden entry %q: %w", path, err)
-			}
-
-			if hidden {
-				if entry.IsDir() {
-					return stdfs.SkipDir
-				}
-				return nil
-			}
-		}
-
-		exlcuded, err := isExcluded(entry.Name(), opts.Excludes)
-		if err != nil {
-			return err
-		}
-
-		if exlcuded {
-			if entry.IsDir() {
-				return stdfs.SkipDir
-			}
+		if opts.Type == "file" && node.IsDir || opts.Type == "dir" && !node.IsDir {
 			return nil
 		}
-
-		matched, err := filepath.Match(pattern, strings.ToLower(entry.Name()))
-
-		if err != nil {
-			return fmt.Errorf("match pattern against %q: %w", entry.Name(), err)
-		}
-
-		if matched {
+		if matcher(node.Name) {
 			results = append(results, FindResult{
-				Name:      entry.Name(),
-				Path:      path,
-				IsDir:     entry.IsDir(),
-				IsSymlink: entry.Type()&stdfs.ModeSymlink != 0,
+				Name:      node.Name,
+				Path:      node.Path,
+				IsDir:     node.IsDir,
+				IsSymlink: node.IsSymlink,
 			})
 		}
+
 		return nil
 	})
+
 	if err != nil {
-		return nil, fmt.Errorf("find entries: %w", err)
+		return nil, fmt.Errorf("searching tree: %w", err)
 	}
 	return results, nil
+}
+
+func newNameMatcher(query string, useRegex, ignoreCase bool) (func(string) bool, error) {
+	if useRegex {
+		if ignoreCase {
+			query = "(?i)" + query
+		}
+		re, err := regexp.Compile(query)
+		if err != nil {
+			return nil, fmt.Errorf("invalid search regular expression: %w", err)
+		}
+		return re.MatchString, nil
+	}
+
+	if ignoreCase {
+		query = strings.ToLower(query)
+	}
+	if strings.ContainsAny(query, "*?[") {
+		if _, err := filepath.Match(query, ""); err != nil {
+			return nil, fmt.Errorf("invalid search pattern %q: %w", query, err)
+		}
+		return func(name string) bool {
+			if ignoreCase {
+				name = strings.ToLower(name)
+			}
+			matched, _ := filepath.Match(query, name)
+			return matched
+		}, nil
+	}
+	return func(name string) bool {
+		if ignoreCase {
+			name = strings.ToLower(name)
+		}
+		return strings.Contains(name, query)
+	}, nil
 }

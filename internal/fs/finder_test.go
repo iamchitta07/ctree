@@ -85,6 +85,38 @@ func TestFind(t *testing.T) {
 			want: []string{"Main.go"},
 		},
 		{
+			name: "substring query",
+			options: FindOptions{
+				Pattern: "app",
+			},
+			want: []string{"src/app.go"},
+		},
+		{
+			name: "regular expression query",
+			options: FindOptions{
+				Pattern: "^main\\.go$",
+				Regex:   true,
+			},
+			want: []string{"Main.go"},
+		},
+		{
+			name: "file type filter",
+			options: FindOptions{
+				Pattern: "src",
+				Type:    "file",
+			},
+			want: []string{},
+		},
+		{
+			name: "depth limit",
+			options: FindOptions{
+				Pattern:  "*.go",
+				Depth:    1,
+				DepthSet: true,
+			},
+			want: []string{"Main.go"},
+		},
+		{
 			name: "nested directory search",
 			options: FindOptions{
 				Pattern: "app.go",
@@ -264,5 +296,53 @@ func TestFindSymlink(t *testing.T) {
 
 	if results[0].IsDir {
 		t.Error("expected symlink to be reported as a non-directory entry")
+	}
+}
+
+func TestFindInTree(t *testing.T) {
+	tree := &Tree{
+		Root: &Node{
+			Name:  "ctree",
+			Path:  "/project/ctree",
+			IsDir: true,
+			Children: []*Node{
+				{
+					Name:  "internal",
+					Path:  "/project/ctree/internal",
+					IsDir: true,
+					Children: []*Node{
+						{
+							Name: "finder.go",
+							Path: "/project/ctree/internal/finder.go",
+						},
+						{
+							Name: "finder_test.go",
+							Path: "/project/ctree/internal/finder_test.go",
+						},
+						{
+							Name: "tree.go",
+							Path: "/project/ctree/internal/tree.go",
+						},
+					},
+				},
+			},
+		},
+	}
+
+	results, err := FindInTree(tree, "find*")
+	if err != nil {
+		t.Fatalf("FindInTree() error = %v", err)
+	}
+
+	if len(results) != 2 {
+		t.Fatalf("expected 2 results, got %d", len(results))
+	}
+
+	if results[0].Name != "finder.go" {
+		t.Errorf("expected finder.go, got %s", results[0].Name)
+	}
+
+	if results[1].Name != "finder_test.go" {
+		t.Errorf("expected finder_test.go, got %s", results[1].Name)
 	}
 }
