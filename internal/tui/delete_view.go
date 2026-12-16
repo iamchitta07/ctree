@@ -73,7 +73,11 @@ func (m model) viewConfirmDelete() string {
 	builder.WriteString(subtitleStyle.Render(description))
 	builder.WriteString("\n\n")
 
-	for _, name := range strings.Fields(m.pendingDelete) {
+	names, err := parseBatchPaths(m.pendingDelete)
+	if err != nil {
+		names = []string{m.pendingDelete}
+	}
+	for _, name := range names {
 		builder.WriteString(normalItemStyle.Render("• " + name))
 		builder.WriteString("\n")
 	}

@@ -2,7 +2,6 @@ package tui
 
 import (
 	"fmt"
-	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/iamchitta07/ctree/internal/fs"
@@ -19,7 +18,10 @@ type dirDeletedMsg struct {
 
 func deleteFile(rootPath, name string) tea.Cmd {
 	return func() tea.Msg {
-		names := strings.Fields(name)
+		names, err := parseBatchPaths(name)
+		if err != nil {
+			return fileDeletedMsg{err: err}
+		}
 
 		for _, fileName := range names {
 			if err := fs.DeleteFile(rootPath, fileName); err != nil {
@@ -37,7 +39,10 @@ func deleteFile(rootPath, name string) tea.Cmd {
 
 func deleteDir(rootPath, name string) tea.Cmd {
 	return func() tea.Msg {
-		names := strings.Fields(name)
+		names, err := parseBatchPaths(name)
+		if err != nil {
+			return dirDeletedMsg{err: err}
+		}
 
 		for _, dirName := range names {
 			if err := fs.DeleteDir(rootPath, dirName, true); err != nil {
