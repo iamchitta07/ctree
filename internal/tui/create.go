@@ -2,7 +2,6 @@ package tui
 
 import (
 	"fmt"
-	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/iamchitta07/ctree/internal/fs"
@@ -19,10 +18,13 @@ type dirCreatedMsg struct {
 
 func createFile(rootPath, name string) tea.Cmd {
 	return func() tea.Msg {
-		names := strings.Fields(name)
+		names, err := parseBatchPaths(name)
+		if err != nil {
+			return fileCreatedMsg{err: err}
+		}
 
 		for _, fileName := range names {
-			if err := fs.CreateFile(rootPath, fileName); err != nil {
+			if err := fs.CreateFileWithOptions(rootPath, fileName, false, true, ""); err != nil {
 				return fileCreatedMsg{
 					err: fmt.Errorf("Create file: %w", err),
 				}
@@ -37,10 +39,13 @@ func createFile(rootPath, name string) tea.Cmd {
 
 func createDir(rootPath, name string) tea.Cmd {
 	return func() tea.Msg {
-		names := strings.Fields(name)
+		names, err := parseBatchPaths(name)
+		if err != nil {
+			return dirCreatedMsg{err: err}
+		}
 
 		for _, dirName := range names {
-			if err := fs.CreateDir(rootPath, dirName); err != nil {
+			if err := fs.CreateDirAll(rootPath, dirName); err != nil {
 				return dirCreatedMsg{
 					err: fmt.Errorf("Create directory: %w", err),
 				}
