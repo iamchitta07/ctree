@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/textarea"
@@ -28,6 +29,7 @@ type model struct {
 	treeOutput     string
 	treeViewport   viewport.Model
 	generating     bool
+	exportingTree  bool
 
 	findView        bool
 	findInput       textinput.Model
@@ -35,6 +37,12 @@ type model struct {
 	findViewport    viewport.Model
 	searching       bool
 	findResultsView bool
+	findSelected    int
+	findActionView  bool
+	findActionIndex int
+	standaloneFind  bool
+	findError       error
+	findOptions     fs.FindOptions
 
 	createFileView  bool
 	createFileInput textinput.Model
@@ -57,11 +65,19 @@ type model struct {
 	pendingDeleteType string
 	confirmSelected   int
 
-	editFileView      bool
-	editFilePath      string
-	editFilePathInput textinput.Model
-	editFilePathView  bool
-	editFileContent   textarea.Model
+	editFileView       bool
+	editFilePath       string
+	editSavedContent   string
+	editModified       bool
+	editFilePathInput  textinput.Model
+	editFilePathView   bool
+	editFileContent    textarea.Model
+	editorExitPrompt   bool
+	editorExitSelected int
+	standaloneEditor   bool
+	editOnStart        bool
+	exitAfterSave      bool
+	editorError        error
 
 	loadingFile bool
 	savingFile  bool
@@ -78,6 +94,11 @@ type model struct {
 
 	viewFileView      bool
 	viewFilePath      string
+	viewFileContent   string
+	viewWrap          bool
+	viewOnStart       bool
+	standaloneViewer  bool
+	viewerError       error
 	viewFilePathInput textinput.Model
 	viewFilePathView  bool
 	viewFileViewport  viewport.Model
@@ -188,10 +209,22 @@ func initialModel(rootPath string) model {
 
 		viewFilePathInput: viewFilePathInput,
 		viewFileViewport:  viewFileViewport,
+		viewWrap:          true,
 	}
 }
 
 func (m model) Init() tea.Cmd {
+	if m.standaloneFind {
+		return searchFilesWithOptions(m.findOptions)
+	}
+	if m.editOnStart {
+		m.loadingFile = true
+		return loadFile(m.rootPath, m.editFilePath)
+	}
+	if m.viewOnStart {
+		m.loadingViewFile = true
+		return loadViewedFile(m.rootPath, m.viewFilePath)
+	}
 	return nil
 }
 
@@ -202,14 +235,20 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		if msg.err != nil {
 			m.status = fmt.Sprintf("Error viewing file: %v", msg.err)
+			m.viewerError = msg.err
+			if m.standaloneViewer {
+				return m, tea.Quit
+			}
 			return m, nil
 		}
 
 		m.viewFilePath = msg.path
-		m.viewFileViewport.SetContent(msg.content)
+		m.viewFileContent = msg.content
+		m.viewFileViewport.SetContent(wrapViewerContent(msg.content, m.viewFileViewport.Width, m.viewWrap))
 		m.viewFileViewport.GotoTop()
 
 		m.status = ""
+		m.viewerError = nil
 		m.viewFilePathInput.Blur()
 
 		m.viewFilePathView = false
@@ -236,6 +275,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		m.renameView = false
 		m.renameStep = 0
+		if m.standaloneFind {
+			m.findResultsView = true
+			m.searching = true
+			return m, searchFilesWithOptions(m.findOptions)
+		}
 
 		return m, nil
 
@@ -244,20 +288,38 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		if msg.err != nil {
 			m.status = msg.err.Error()
+			m.editorError = msg.err
+			m.exitAfterSave = false
 			return m, nil
 		}
 
 		m.status = fmt.Sprintf("Saved successfully: %s", msg.path)
+		m.editSavedContent = m.editFileContent.Value()
+		m.editModified = false
+		m.editorError = nil
+		if m.exitAfterSave {
+			m.exitAfterSave = false
+			m.editFileView = false
+			if m.standaloneEditor {
+				return m, tea.Quit
+			}
+		}
 		return m, nil
 
 	case fileLoadedMsg:
 		m.loadingFile = false
 		if msg.err != nil {
 			m.status = msg.err.Error()
+			m.editorError = msg.err
+			if m.standaloneEditor {
+				return m, tea.Quit
+			}
 			return m, nil
 		}
 
 		m.editFileContent.SetValue(msg.content)
+		m.editSavedContent = msg.content
+		m.editModified = false
 		m.editFilePath = msg.path
 		m.editFileView = true
 
@@ -272,6 +334,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		m.status = fmt.Sprintf("Deleted directories: %s", msg.path)
 		m.deleteDirInput.SetValue("")
+		if m.standaloneFind {
+			return m, tea.Quit
+		}
 
 		return m, nil
 
@@ -284,6 +349,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		m.status = fmt.Sprintf("Deleted files: %s", msg.path)
 		m.deleteFileInput.SetValue("")
+		if m.standaloneFind {
+			return m, tea.Quit
+		}
 
 		return m, nil
 
@@ -334,6 +402,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		return m, nil
 
+	case treeExportedMsg:
+		m.exportingTree = false
+		if msg.err != nil {
+			m.status = msg.err.Error()
+		} else {
+			m.status = fmt.Sprintf("Tree exported successfully: %s", msg.path)
+		}
+		return m, nil
+
 	case tea.WindowSizeMsg:
 		width := msg.Width - 2
 		height := msg.Height - 3
@@ -348,8 +425,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		m.treeViewport.Width = width
 		m.treeViewport.Height = height
+		m.findViewport.Width = width
+		m.findViewport.Height = height
 		m.viewFileViewport.Width = width
 		m.viewFileViewport.Height = height
+		if m.viewFileView {
+			m.viewFileViewport.SetContent(wrapViewerContent(m.viewFileContent, width, m.viewWrap))
+		}
 
 		editorWidth := msg.Width - 4
 		editorHeight := msg.Height - 9
@@ -374,26 +456,66 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.status = msg.err.Error()
 			m.findResults = nil
 			m.findResultsView = false
+			m.findError = msg.err
+			if m.standaloneFind {
+				return m, tea.Quit
+			}
 			return m, nil
 		}
 
 		m.findResults = msg.results
+		m.findSelected = 0
 
 		if len(msg.results) == 0 {
 			m.status = "No matching files or directories found."
-			m.findResultsView = false
+			m.findResultsView = true
+			m.findViewport.SetContent("No matching entries found.")
 			return m, nil
 		}
 
 		m.status = fmt.Sprintf("Found %d matching entries.", len(msg.results))
 
-		m.findViewport.SetContent(renderFindResults(m.findResults))
+		m.findViewport.SetContent(renderFindResultsAtRoot(m.findResults, m.findSelected, m.rootPath))
 		m.findViewport.GotoTop()
 		m.findResultsView = true
 
 		return m, nil
 
 	case tea.KeyMsg:
+		if msg.String() == "ctrl+c" {
+			if m.editFileView && m.editModified {
+				m.editorExitPrompt = true
+				m.editorExitSelected = 0
+				return m, nil
+			}
+			return m, tea.Quit
+		}
+		if m.editorExitPrompt {
+			switch msg.String() {
+			case "esc", "q":
+				m.editorExitPrompt = false
+			case "up", "k", "down", "j", "tab":
+				m.editorExitSelected = (m.editorExitSelected + 1) % 3
+			case "enter":
+				switch m.editorExitSelected {
+				case 0:
+					m.editorExitPrompt = false
+					m.exitAfterSave = true
+					m.savingFile = true
+					return m, saveFile(m.rootPath, m.editFilePath, m.editFileContent.Value())
+				case 1:
+					m.editorExitPrompt = false
+					m.editFileView = false
+					if m.standaloneEditor {
+						return m, tea.Quit
+					}
+				case 2:
+					m.editorExitPrompt = false
+				}
+			}
+			return m, nil
+		}
+
 		if m.viewFilePathView {
 			if m.loadingViewFile {
 				return m, nil
@@ -488,6 +610,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.viewFilePath = ""
 				m.viewFilePathInput.Reset()
 				m.status = ""
+				if m.standaloneViewer {
+					return m, tea.Quit
+				}
 				return m, nil
 			}
 
@@ -512,14 +637,23 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.editFileContent.Value(),
 				)
 
-			case "esc":
+			case "esc", "ctrl+q":
+				if m.editModified {
+					m.editorExitPrompt = true
+					m.editorExitSelected = 0
+					return m, nil
+				}
 				m.editFileView = false
 				m.status = ""
+				if m.standaloneEditor {
+					return m, tea.Quit
+				}
 				return m, nil
 			}
 
 			var cmd tea.Cmd
 			m.editFileContent, cmd = m.editFileContent.Update(msg)
+			m.editModified = m.editFileContent.Value() != m.editSavedContent
 			return m, cmd
 		}
 
@@ -731,10 +865,92 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 
+		if m.findActionView {
+			actions := findActions(m.selectedFindResult())
+			if !m.standaloneFind {
+				actions = actions[:len(actions)-1]
+			}
+			switch msg.String() {
+			case "esc", "q":
+				m.findActionView = false
+				return m, nil
+			case "up", "k":
+				if m.findActionIndex > 0 {
+					m.findActionIndex--
+				}
+			case "down", "j":
+				if m.findActionIndex < len(actions)-1 {
+					m.findActionIndex++
+				}
+			case "enter":
+				result := m.selectedFindResult()
+				action := actions[m.findActionIndex]
+				m.findActionView = false
+				switch action {
+				case "Edit File":
+					m.editFilePath = result.Path
+					m.loadingFile = true
+					m.status = "Loading file..."
+					return m, loadFile(m.rootPath, result.Path)
+				case "View File":
+					m.loadingViewFile = true
+					m.status = "Loading file..."
+					return m, loadViewedFile(m.rootPath, result.Path)
+				case "Delete Entry":
+					m.pendingDelete = strconv.Quote(result.Path)
+					m.pendingDeleteType = "file"
+					if result.IsDir {
+						m.pendingDeleteType = "directory"
+					}
+					m.confirmSelected = 0
+					m.confirmDelete = true
+				case "Rename Entry":
+					m.renameView = true
+					m.renameKind = "entry"
+					m.renameStep = 1
+					m.renameSourceInput.SetValue(result.Path)
+					m.renameNewNameInput.SetValue("")
+					return m, m.renameNewNameInput.Focus()
+				case "Exit":
+					if m.standaloneFind {
+						return m, tea.Quit
+					}
+				case "Back":
+					m.findResultsView = true
+				}
+			}
+			return m, nil
+		}
+
 		if m.findResultsView {
 			switch msg.String() {
 			case "esc":
 				m.findResultsView = false
+				if m.standaloneFind {
+					return m, tea.Quit
+				}
+				return m, nil
+			case "up", "k":
+				if m.findSelected > 0 {
+					m.findSelected--
+				}
+				m.findViewport.SetContent(renderFindResultsAtRoot(m.findResults, m.findSelected, m.rootPath))
+				if m.findSelected < m.findViewport.YOffset || m.findSelected >= m.findViewport.YOffset+m.findViewport.Height {
+					m.findViewport.SetYOffset(m.findSelected)
+				}
+				return m, nil
+			case "down", "j":
+				if m.findSelected < len(m.findResults)-1 {
+					m.findSelected++
+				}
+				m.findViewport.SetContent(renderFindResultsAtRoot(m.findResults, m.findSelected, m.rootPath))
+				if m.findSelected < m.findViewport.YOffset || m.findSelected >= m.findViewport.YOffset+m.findViewport.Height {
+					m.findViewport.SetYOffset(m.findSelected)
+				}
+				return m, nil
+			case "enter":
+				m.findActionIndex = 0
+				m.findActionView = true
 				return m, nil
 			}
 
@@ -775,6 +991,19 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			switch msg.String() {
 			case "ctrl+c":
 				return m, tea.Quit
+			case "f":
+				m.findView = true
+				m.findInput.SetValue("")
+				m.findInput.Focus()
+				m.status = ""
+				return m, textinput.Blink
+			case "e":
+				if m.exportingTree {
+					return m, nil
+				}
+				m.exportingTree = true
+				m.status = "Exporting tree..."
+				return m, exportGeneratedTree(m.rootPath, m.config.output, m.treeOutput)
 
 			case "esc", "q":
 				m.treeOutputView = false
@@ -863,7 +1092,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 
 			case "down", "j":
-				if m.configSelected < 7 {
+				if m.configSelected < 8 {
 					m.configSelected++
 				}
 
@@ -898,20 +1127,23 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.config.export = !m.config.export
 
 				case 5:
+					m.config.gitIgnore = !m.config.gitIgnore
+
+				case 6:
 					if msg.String() == "enter" {
 						m.editing = "excludes"
 						m.excludeInput.SetValue(strings.Join(m.config.excludes, ", "))
 						return m, m.excludeInput.Focus()
 					}
 
-				case 6:
+				case 7:
 					if msg.String() == "enter" {
 						m.editing = "filename"
 						m.filenameInput.SetValue(m.config.output)
 						return m, m.filenameInput.Focus()
 					}
 
-				case 7:
+				case 8:
 					if msg.String() == "enter" {
 						if m.generating {
 							return m, nil
@@ -1039,6 +1271,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m model) View() string {
+	if m.editorExitPrompt {
+		return m.viewEditorExitPrompt()
+	}
+	if m.findActionView {
+		return m.viewFindActions()
+	}
 	if m.viewFileView {
 		return m.viewFile()
 	}
@@ -1129,5 +1367,57 @@ func Run(rootPath string) error {
 		return fmt.Errorf("Run terminal application: %w", err)
 	}
 
+	return nil
+}
+
+func RunEditor(rootPath, targetPath string) error {
+	m := initialModel(rootPath)
+	m.editFilePath = targetPath
+	m.editOnStart = true
+	m.standaloneEditor = true
+	program := tea.NewProgram(m, tea.WithAltScreen())
+	finalModel, err := program.Run()
+	if err != nil {
+		return fmt.Errorf("Run file editor: %w", err)
+	}
+	if result, ok := finalModel.(model); ok && result.editorError != nil {
+		return result.editorError
+	}
+	return nil
+}
+
+func RunViewer(rootPath, targetPath string, wrap bool) error {
+	m := initialModel(rootPath)
+	m.viewFilePath = targetPath
+	m.viewOnStart = true
+	m.standaloneViewer = true
+	m.viewWrap = wrap
+	program := tea.NewProgram(m, tea.WithAltScreen())
+	finalModel, err := program.Run()
+	if err != nil {
+		return fmt.Errorf("Run file viewer: %w", err)
+	}
+	if result, ok := finalModel.(model); ok && result.viewerError != nil {
+		return result.viewerError
+	}
+	return nil
+}
+
+// RunFind presents matching paths in the interactive results list.
+func RunFind(rootPath string, options fs.FindOptions) error {
+	m := initialModel(rootPath)
+	m.findInput.SetValue(options.Pattern)
+	m.findResultsView = true
+	m.standaloneFind = true
+	m.findOptions = options
+	m.searching = true
+	program := tea.NewProgram(m, tea.WithAltScreen())
+	finalModel, err := program.Run()
+	if err != nil {
+		return fmt.Errorf("Run interactive find: %w", err)
+	}
+	if result, ok := finalModel.(model); ok && result.findError != nil {
+		return result.findError
+	}
 	return nil
 }
