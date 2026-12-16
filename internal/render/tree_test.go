@@ -35,11 +35,11 @@ func TestRender(t *testing.T) {
 
 	got := Render(tree)
 
-	want := "root\n" +
-		"├── alpha\n" +
+	want := "root/\n" +
+		"├── alpha/\n" +
 		"│   ├── first.go\n" +
 		"│   └── second.go\n" +
-		"└── beta\n" +
+		"└── beta/\n" +
 		"    └── main.go\n"
 
 	if got != want {
