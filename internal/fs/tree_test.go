@@ -657,6 +657,59 @@ func TestBuildTreeCombinedOptions(t *testing.T) {
 	}
 }
 
+func TestBuildTreeGitIgnore(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{
+		".gitignore": "*.tmp\n/cache/\n!keep.tmp\n",
+		"drop.tmp":   "ignored",
+		"keep.tmp":   "visible",
+		"cache/data": "ignored directory",
+		"src/app.go": "visible",
+	}
+	for name, content := range files {
+		fullPath := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(fullPath), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(fullPath, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tree, err := BuildTree(TreeOptions{Root: root, Depth: -1, GitIgnore: true})
+	if err != nil {
+		t.Fatalf("BuildTree() error = %v", err)
+	}
+	var names []string
+	if err := tree.Walk(func(node *Node) error {
+		names = append(names, node.Name)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(names, "\n")
+	for _, hidden := range []string{"drop.tmp", "data"} {
+		if strings.Contains(joined, hidden) {
+			t.Errorf("gitignored entry %q appeared in tree: %s", hidden, joined)
+		}
+	}
+	for _, visible := range []string{"keep.tmp", "app.go"} {
+		if !strings.Contains(joined, visible) {
+			t.Errorf("expected entry %q in tree: %s", visible, joined)
+		}
+	}
+}
+
+func TestBuildTreeInvalidGitIgnorePattern(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("["), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := BuildTree(TreeOptions{Root: root, Depth: -1, GitIgnore: true}); err == nil {
+		t.Fatal("expected invalid .gitignore pattern to fail")
+	}
+}
+
 func TestTreeWalkCallbackError(t *testing.T) {
 	expectedErr := errors.New("callback failed")
 

@@ -1,9 +1,12 @@
 package fs
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	stdfs "io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -32,6 +35,7 @@ type TreeOptions struct {
 	IncludeHidden bool
 	DirsOnly      bool
 	ShowSize      bool
+	GitIgnore     bool
 }
 
 func directoryDepth(root, path string) (int, error) {
@@ -103,6 +107,72 @@ func isExcluded(name string, patterns []string) (bool, error) {
 	return false, nil
 }
 
+func readGitIgnore(root string) ([]string, error) {
+	file, _, err := OpenRegularFile(root, ".gitignore")
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("open .gitignore: %w", err)
+	}
+	defer file.Close()
+	content, err := io.ReadAll(io.LimitReader(file, 1024*1024+1))
+	if err != nil {
+		return nil, fmt.Errorf("read .gitignore: %w", err)
+	}
+	if len(content) > 1024*1024 {
+		return nil, fmt.Errorf(".gitignore exceeds the 1 MiB size limit")
+	}
+	var patterns []string
+	for _, line := range strings.Split(string(content), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		pattern := strings.TrimPrefix(line, "!")
+		pattern = strings.TrimSuffix(pattern, "/")
+		pattern = strings.TrimPrefix(pattern, "/")
+		if pattern == "" {
+			return nil, fmt.Errorf("invalid .gitignore pattern %q", line)
+		}
+		if _, err := path.Match(pattern, ""); err != nil {
+			return nil, fmt.Errorf("invalid .gitignore pattern %q: %w", line, err)
+		}
+		patterns = append(patterns, line)
+	}
+	return patterns, nil
+}
+
+func isGitIgnored(root, fullPath string, isDir bool, patterns []string) (bool, error) {
+	relative, err := filepath.Rel(root, fullPath)
+	if err != nil {
+		return false, fmt.Errorf("resolve .gitignore path: %w", err)
+	}
+	relative = filepath.ToSlash(relative)
+	ignored := false
+	for _, rule := range patterns {
+		negated := strings.HasPrefix(rule, "!")
+		pattern := strings.TrimPrefix(rule, "!")
+		directoryOnly := strings.HasSuffix(pattern, "/")
+		pattern = strings.TrimSuffix(pattern, "/")
+		anchored := strings.HasPrefix(pattern, "/")
+		pattern = strings.TrimPrefix(pattern, "/")
+		candidate := relative
+		if !strings.Contains(pattern, "/") && !anchored {
+			candidate = filepath.Base(fullPath)
+			candidate = filepath.ToSlash(candidate)
+		}
+		matched, err := path.Match(pattern, candidate)
+		if err != nil {
+			return false, fmt.Errorf("match .gitignore pattern %q: %w", rule, err)
+		}
+		if matched && (!directoryOnly || isDir) {
+			ignored = !negated
+		}
+	}
+	return ignored, nil
+}
+
 func sortTree(node *Node) {
 	if node == nil {
 		return
@@ -144,6 +214,19 @@ func BuildTree(opts TreeOptions) (*Tree, error) {
 	if err != nil {
 		return nil, fmt.Errorf("Failed to root path: %w", err)
 	}
+	var gitIgnorePatterns []string
+	if opts.GitIgnore {
+		info, err := os.Stat(absRoot)
+		if err != nil {
+			return nil, fmt.Errorf("access tree root %q: %w", absRoot, err)
+		}
+		if info.IsDir() {
+			gitIgnorePatterns, err = readGitIgnore(absRoot)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
 
 	nodes := make(map[string]*Node)
 
@@ -170,7 +253,7 @@ func BuildTree(opts TreeOptions) (*Tree, error) {
 			if entry.IsDir() {
 				return stdfs.SkipDir
 			}
-			
+
 			return nil
 		}
 
@@ -185,6 +268,16 @@ func BuildTree(opts TreeOptions) (*Tree, error) {
 					return stdfs.SkipDir
 				}
 
+				return nil
+			}
+			ignored, err := isGitIgnored(absRoot, path, entry.IsDir(), gitIgnorePatterns)
+			if err != nil {
+				return err
+			}
+			if ignored {
+				if entry.IsDir() {
+					return stdfs.SkipDir
+				}
 				return nil
 			}
 		}
