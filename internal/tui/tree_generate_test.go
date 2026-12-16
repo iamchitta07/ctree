@@ -72,6 +72,21 @@ func TestGenerateTree(t *testing.T) {
 				t.Fatal(err)
 			}
 
+			// Snapshot the expected tree before an export file is written.
+			expectedTree, err := fs.BuildTree(fs.TreeOptions{
+				Root:          root,
+				Depth:         tt.config.depth,
+				Excludes:      tt.config.excludes,
+				IncludeHidden: tt.config.includeHidden,
+				DirsOnly:      tt.config.dirsOnly,
+				ShowSize:      tt.config.showSize,
+				GitIgnore:     tt.config.gitIgnore,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			expectedOutput := render.Render(expectedTree)
+
 			// Execute the Bubble Tea command directly.
 			msg := generateTree(root, tt.config)()
 
@@ -87,22 +102,6 @@ func TestGenerateTree(t *testing.T) {
 			if result.output == "" {
 				t.Fatal("expected rendered tree output")
 			}
-
-			// Verify that the output matches the existing engine
-			// and renderer for the same options.
-			expectedTree, err := fs.BuildTree(fs.TreeOptions{
-				Root:          root,
-				Depth:         tt.config.depth,
-				Excludes:      tt.config.excludes,
-				IncludeHidden: tt.config.includeHidden,
-				DirsOnly:      tt.config.dirsOnly,
-				ShowSize:      tt.config.showSize,
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			expectedOutput := render.Render(expectedTree)
 
 			if result.output != expectedOutput {
 				t.Error("TUI output differs from existing renderer output")

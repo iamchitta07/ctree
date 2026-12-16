@@ -18,6 +18,28 @@ type treeGeneratedMsg struct {
 	exportErr  error
 }
 
+type treeExportedMsg struct {
+	path string
+	err  error
+}
+
+func exportGeneratedTree(rootPath, outputName, content string) tea.Cmd {
+	return func() tea.Msg {
+		outputName = strings.TrimSpace(outputName)
+		if outputName == "" {
+			outputName = "ctree.txt"
+		}
+		outputPath := outputName
+		if !filepath.IsAbs(outputPath) {
+			outputPath = filepath.Join(rootPath, outputPath)
+		}
+		if err := fs.ExportTreeWithinRoot(rootPath, outputPath, content); err != nil {
+			return treeExportedMsg{err: fmt.Errorf("Export tree: %w", err)}
+		}
+		return treeExportedMsg{path: outputPath}
+	}
+}
+
 func generateTree(rootPath string, config treeConfig) tea.Cmd {
 	return func() tea.Msg {
 		tree, err := fs.BuildTree(fs.TreeOptions{
@@ -27,6 +49,7 @@ func generateTree(rootPath string, config treeConfig) tea.Cmd {
 			IncludeHidden: config.includeHidden,
 			DirsOnly:      config.dirsOnly,
 			ShowSize:      config.showSize,
+			GitIgnore:     config.gitIgnore,
 		})
 
 		if err != nil {
@@ -55,7 +78,7 @@ func generateTree(rootPath string, config treeConfig) tea.Cmd {
 			outputPath = filepath.Join(rootPath, outputPath)
 		}
 
-		if err := fs.ExportTree(outputPath, output); err != nil {
+		if err := fs.ExportTreeWithinRoot(rootPath, outputPath, output); err != nil {
 			result.exportErr = fmt.Errorf("Export tree: %w", err)
 			return result
 		}

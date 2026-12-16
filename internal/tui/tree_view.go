@@ -16,7 +16,7 @@ func (m model) viewTree() string {
 	builder.WriteString("\n")
 
 	builder.WriteString(helpStyle.Render(
-		"↑/↓: Scroll • PgUp/PgDn: Page • Home/End: Top/Bottom • Esc/Q: Back",
+		"↑/↓: Scroll • PgUp/PgDn: Page • F: Find • E: Export • Esc/Q: Back",
 	))
 
 	if m.status != "" {

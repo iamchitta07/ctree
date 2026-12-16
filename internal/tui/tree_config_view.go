@@ -42,6 +42,7 @@ func (m model) viewTreeConfig() string {
 		fmt.Sprintf("Directories only: %s", onOff(m.config.dirsOnly)),
 		fmt.Sprintf("Show file sizes: %s", onOff(m.config.showSize)),
 		fmt.Sprintf("Export tree: %s", onOff(m.config.export)),
+		fmt.Sprintf("Respect .gitignore: %s", onOff(m.config.gitIgnore)),
 		"Exclude patterns:",
 		"Export filename: " + m.config.output,
 		"Generate Tree",
@@ -54,7 +55,7 @@ func (m model) viewTreeConfig() string {
 			builder.WriteString(normalItemStyle.Render("  " + option))
 		}
 
-		if i == 5 {
+		if i == 6 {
 			example := excludePattern
 
 			if len(m.config.excludes) == 0 {
