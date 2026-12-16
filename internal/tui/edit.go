@@ -21,7 +21,7 @@ type fileSavedMsg struct {
 
 func loadFile(rootPath, targetPath string) tea.Cmd {
 	return func() tea.Msg {
-		content, err := fs.ReadFile(rootPath, targetPath)
+		content, _, err := fs.ReadTextFile(rootPath, targetPath, 10*1024*1024)
 		if err != nil {
 			return fileLoadedMsg{
 				err: fmt.Errorf("load file: %w", err),
